@@ -1,0 +1,14 @@
+flowchart TD
+  A["Añadir marcador"] --> B{"Método"}
+  B -->|GPS| C["Obtener fix y precisión"]
+  C --> D{"Ajustar?"}
+  D -->|No| E["Confirmar fix"]
+  D -->|Sí| F["Conservar fix original; mover punto"]
+  B -->|Manual o GPS denegado| G["Seleccionar ubicación manual"]
+  E --> H["Elegir categoría / comentario"]
+  F --> H
+  G --> H
+  H --> I["Adjuntar fotografía si corresponde"]
+  I --> J["Validar coordenadas y área"]
+  J --> K["Guardar Point 4326 + método + precisión según origen"]
+  K --> L["PostGIS: bbox, filtro, clustering en mapa"]

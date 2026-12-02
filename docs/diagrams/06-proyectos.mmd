@@ -1,0 +1,11 @@
+flowchart TD
+  A["Admin selecciona proyecto"] --> B{"Acción"}
+  B -->|Crear| C["Nuevo proyecto vacío"]
+  B -->|Duplicar| D["Copiar configuración / formularios / categorías"]
+  D --> E["IDs nuevos; remapear relaciones internas"]
+  E --> F["Excluir respuestas, fotos, miembros e historial"]
+  F --> G["Nuevo proyecto borrador"]
+  C --> G
+  G --> H["Asignar facilitadores y publicar configuración"]
+  H --> I["Activo"]
+  B -->|Archivar| J["Conservar historial y exportación"]

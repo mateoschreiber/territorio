@@ -1,0 +1,20 @@
+flowchart TD
+  A["Facilitador inicia sesión"] --> B["Selecciona proyecto asignado"]
+  B --> C["Nuevo relevamiento: UUID"]
+  C --> D{"Modalidad"}
+  D -->|Anónima| E["Sin identidad personal"]
+  D -->|Voluntaria| F["Datos básicos opcionales"]
+  E --> G["Borrador"]
+  F --> G
+  G --> H{"Módulo elegido"}
+  H -->|Encuesta| I["Responder versión publicada"]
+  H -->|Mapa| J["Registrar punto y foto opcional"]
+  I --> K["Auto-guardado"]
+  J --> K
+  K --> L{"Agregar otro módulo o punto?"}
+  L -->|Sí| H
+  L -->|No| N["Revisar y finalizar"]
+  N --> O{"Válido y confirmado por servidor?"}
+  O -->|No| K
+  O -->|Sí| P["Finalizado: disponible para equipo"]
+  P --> R["Admin revisa / corrige con motivo"]

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Territorio">
+  <rect width="512" height="512" rx="108" fill="#1F5C45"/>
+  <path d="M96 364 C168 318 224 342 292 288 C344 246 382 254 416 220" fill="none" stroke="#B8D3C6" stroke-width="18" stroke-linecap="round" opacity="0.55"/>
+  <path d="M96 410 C184 374 246 388 320 338 C362 310 392 312 416 290" fill="none" stroke="#B8D3C6" stroke-width="14" stroke-linecap="round" opacity="0.38"/>
+  <path d="M256 108 C198 108 152 154 152 212 C152 288 256 384 256 384 C256 384 360 288 360 212 C360 154 314 108 256 108 Z" fill="#F6F5F0"/>
+  <circle cx="256" cy="210" r="42" fill="#1F5C45"/>
+</svg>

@@ -1,0 +1,30 @@
+{
+	admin off
+}
+
+{$CADDY_SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(self), geolocation=(self)"
+	}
+
+	handle /api/v1/* {
+		reverse_proxy api:3000
+	}
+
+	handle {
+		root * /srv/web
+		try_files {path} /index.html
+		file_server
+
+		@immutable path /_app/immutable/*
+		header @immutable Cache-Control "public, max-age=31536000, immutable"
+
+		@nocache path /index.html /sw.js /manifest.webmanifest
+		header @nocache Cache-Control "no-cache, no-store, must-revalidate"
+	}
+}

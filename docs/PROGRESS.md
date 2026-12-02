@@ -1,0 +1,61 @@
+# Estado de implementación
+
+**Estado:** fases 0 y 1 implementadas y verificadas localmente (puerta de aceptación alcanzada); fases 2 a 6 pendientes.
+
+| Fase | Estado | Evidencia |
+|---|---|---|
+| 0 — Base | Completada (2026-12-02) | Monorepo, `Cargo.lock`, `package-lock.json`, migración PostGIS, Dockerfiles multi-stage, `compose.yaml`, Caddy, `/api/v1/health` y `/api/v1/ready` verificados. |
+| 1 — Esqueleto funcional | Completada (2026-12-02) | Auth Argon2id + sesiones revocables, bootstrap admin idempotente, CRUD cuentas exclusivo admin, proyectos CRUD/archivo/clonación básica/membresías, SPA PWA responsive verificado en build y API (inspección visual en Chrome pendiente por falta de Chrome DevTools remoto). |
+| 2–6 | Pendiente | No iniciado (en espera de autorización tras revisión de puerta F0–F1). |
+
+---
+
+## Registro de cierre — Fases 0 y 1 (2026-12-02)
+
+### Estructura y archivos creados
+- Infraestructura y raíz: `.gitignore`, `.dockerignore`, `.env.example`, `compose.yaml`, `infrastructure/caddy/Caddyfile`.
+- Migraciones SQL: `migrations/0001_initial_schema.sql` (`users`, `sessions`, `projects`, `project_members`, `audit_events`, extensión `postgis`, índices B-tree y GiST).
+- Backend Rust/Axum (`backend/`): `Dockerfile`, `Cargo.toml`, `Cargo.lock`, `src/main.rs`, `src/config.rs`, `src/db.rs`, `src/error.rs`, `src/modules/{mod,health,audit,auth,users,projects}.rs`.
+- Frontend SvelteKit SPA/PWA (`apps/web/`): `Dockerfile`, `package.json`, `package-lock.json`, `svelte.config.js`, `vite.config.ts`, `tsconfig.json`, `src/app.html`, `src/app.css`, `src/lib/{types,api,format,session.svelte}.ts`, `src/routes/{+layout.ts,+layout.svelte,+page.svelte}`, `src/routes/{login,proyectos,cuentas}/+page.svelte`, `static/manifest.webmanifest`, `static/sw.js`, `static/icons/{icon.svg,icon-192.png,icon-512.png}`.
+
+### Comandos ejecutados y resultados reales
+1. `npm --prefix apps/web install` -> 71 paquetes instalados, `apps/web/package-lock.json` generado (`lucide-svelte` avisó deprecación en favor de `@lucide/svelte`; pendiente migrar en fase siguiente).
+2. `npm --prefix apps/web run check` -> `svelte-check found 0 errors and 0 warnings`.
+3. `npm --prefix apps/web run build` -> SPA estático generado con `@sveltejs/adapter-static` en `apps/web/build` (CSS gzip ~5.5 KB).
+4. `docker compose config --quiet` -> `compose.yaml OK`.
+5. `docker run --rm ... rust:1.100-bookworm bash -c "rustup component add rustfmt && cargo fmt && cargo test"` -> formateo aplicado, `backend/Cargo.lock` generado.
+6. `docker run --rm ... rust:1.100-bookworm bash -c "cargo test --locked"` -> compilación limpia sin advertencias; `test result: ok. 3 passed; 0 failed` (`password_hash_and_verify_roundtrip`, `login_and_password_validation_rules`, `session_token_and_rate_limiter`).
+7. `docker compose up --build -d` -> imágenes `territorio-api` (`--locked`) y `territorio-web` construidas; `territorio-db-1` (PostGIS 17-3.5) y `territorio-api-1` en estado `Healthy`; `territorio-web-1` escuchando en `8080/8443` sin exponer DB ni API al host.
+8. `docker compose exec -T ... api territorio-api bootstrap-admin` (ejecutado 2 veces):
+   - 1.ª ejecución: `Administrador inicial creado correctamente: login=admin` (sin contraseña en logs).
+   - 2.ª ejecución: `Ya existe al menos un administrador activo; bootstrap omitido.`
+9. Smoke test end-to-end contra `http://localhost:8080` (vía Caddy):
+   - `GET /api/v1/health` -> `200 ok`; `GET /api/v1/ready` -> `200 ready (PostGIS 3.5)`.
+   - `GET /`, `/manifest.webmanifest`, `/sw.js` -> `200`.
+   - `GET /api/v1/auth/me` sin sesión -> `401`; `POST` con `Origin: https://evil.example` -> `403`.
+   - Login admin -> `200`; intento de desactivar último admin activo -> `409 last_active_admin`.
+   - CRUD de cuentas: alta de facilitador (sin exponer `password_hash`), borrado físico de cuenta temporal sin referencias (`action: "deleted"`).
+   - Proyectos: creación de Proyecto A y B, asignación de miembro a Proyecto A, clonación de configuración (estado `draft`, `member_count: 0`), archivo de Proyecto B (`status: "archived"`).
+   - Aislamiento de facilitador: login OK, `GET /api/v1/projects` devuelve solo Proyecto A, `GET /api/v1/projects/{B}` -> `403`, `GET /api/v1/users` -> `403`, `POST /api/v1/projects` -> `403`.
+   - Reset de contraseña revoca sesión previa del facilitador (`401`); `DELETE /api/v1/users/{fac}` sobre cuenta referenciada desactiva (`action: "deactivated"`) en lugar de borrar historial y bloquea login (`401`).
+10. `docker compose restart` + verificación de persistencia -> tras reiniciar `db`, `api` y `web`, el facilitador volvió a iniciar sesión y vio únicamente Proyecto A persistido en PostgreSQL.
+
+### Limitaciones y riesgos conocidos
+- **Inspección visual en navegador automatizada**: no se pudo conectar el subagente de navegador a Chrome porque el depurador remoto (`chrome://inspect/#remote-debugging` / `DevToolsActivePort`) no estaba activo en el equipo. El layout responsive (escritorio y 320 px) está implementado y compilado, pero requiere verificación visual directa del usuario en `http://localhost:8080`.
+- **Rate limiter de login**: almacenado en memoria del proceso (`LoginRateLimiter`), se reinicia al reiniciar `api` y no se comparte entre réplicas (aceptable para despliegue monolítico inicial; marcado con `shortcut:`).
+- **Cookies en HTTP local**: `.env` local usa `COOKIE_SECURE=false` para `http://localhost:8080`; en cualquier despliegue remoto es obligatorio habilitar HTTPS y `COOKIE_SECURE=true`.
+- **Dependencia de iconos**: `lucide-svelte@0.562.0` emitió aviso de deprecación en favor de `@lucide/svelte`; actualizar en fase 2.
+- **No apto para producción**: faltan encuestas, mapa, fotos, backups verificados y cierre de seguridad (Fase 6).
+
+### Decisiones técnicas registradas
+- Imágenes fijadas: `rust:1.100-bookworm`, `debian:bookworm-slim`, `node:24-alpine`, `caddy:2.9-alpine`, `postgis/postgis:17-3.5`.
+- Tokens de sesión opacos de 32 bytes (`OsRng`) almacenados en PostgreSQL como hash SHA-256 (`sessions.token_hash`), revocables por sesión o por usuario.
+- `DELETE /api/v1/users/{id}` aplica la política del diagrama `03-cuentas.mmd`: elimina definitivamente solo si no hay referencias en `project_members`, `projects` o `audit_events`; si existen referencias, desactiva la cuenta y revoca sesiones devolviendo `action: "deactivated"`.
+- No se instalaron MapLibre, ECharts, Dexie ni GDAL en esta fase para mantener el bundle mínimo hasta sus fases respectivas.
+
+### Actualización de documentación
+- `README.md` actualizado con estado real, arquitectura implementada, comandos de inicio rápido verificados y guía HTTPS.
+- `CHANGELOG.md` actualizado con el entregable de fases 0–1.
+
+### Siguiente fase (requiere aprobación explícita)
+**Fase 2 — Encuestas**: migraciones de `forms`, `form_versions`, `submissions`, `respondent_data` y `survey_responses`; constructor visual, publicación inmutable, plantilla editable de referencia (Villa Cándida), modalidad anónima/voluntaria, borradores locales (Dexie/IndexedDB) y en servidor.

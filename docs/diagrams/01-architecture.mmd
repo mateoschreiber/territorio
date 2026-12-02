@@ -1,0 +1,13 @@
+flowchart TD
+  M["Móvil / PWA"] --> W["Caddy: SPA + HTTPS"]
+  D["Escritorio / web"] --> W
+  M <--> L["IndexedDB: borradores y cola"]
+  W --> A["Rust / Axum API"]
+  A --> P[("PostgreSQL + PostGIS")]
+  A --> F["Volumen privado de archivos"]
+  A --> X["Exportación GDAL / CSV / XLSX"]
+  X --> Q["QGIS"]
+  M --> B["Fuente cartográfica configurada"]
+  D --> B
+  P --> K["Backup externo"]
+  F --> K

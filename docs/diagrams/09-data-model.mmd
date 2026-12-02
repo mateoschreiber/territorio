@@ -1,0 +1,18 @@
+erDiagram
+  USERS ||--o{ PROJECT_MEMBERS : assigned
+  PROJECTS ||--o{ PROJECT_MEMBERS : includes
+  PROJECTS ||--o{ FORMS : owns
+  FORMS ||--o{ FORM_VERSIONS : versions
+  PROJECTS ||--o{ MARKER_TYPES : configures
+  PROJECTS ||--o{ SUBMISSIONS : collects
+  USERS ||--o{ SUBMISSIONS : facilitates
+  SUBMISSIONS ||--o| RESPONDENT_DATA : optional
+  SUBMISSIONS ||--o{ SURVEY_RESPONSES : contains
+  FORM_VERSIONS ||--o{ SURVEY_RESPONSES : pins
+  SUBMISSIONS ||--o{ GEO_FEATURES : contains
+  MARKER_TYPES ||--o{ GEO_FEATURES : classifies
+  GEO_FEATURES ||--o{ FEATURE_FILES : links
+  FILES ||--o{ FEATURE_FILES : stored
+  SURVEY_RESPONSES ||--o{ RESPONSE_FILES : links
+  FILES ||--o{ RESPONSE_FILES : stored
+  SUBMISSIONS ||--o{ AUDIT_EVENTS : records

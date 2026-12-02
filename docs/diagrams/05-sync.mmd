@@ -1,0 +1,16 @@
+flowchart TD
+  A["Cambio de formulario o punto"] --> B["Persistir borrador IndexedDB"]
+  B --> C{"API disponible?"}
+  C -->|No| D["Pendiente: conservar y mostrar"]
+  D -->|Foco / online / reintento| C
+  C -->|Sí| E["Enviar UUID + idempotencia + revisión"]
+  E --> F{"Respuesta"}
+  F -->|2xx confirmado| G["Actualizar revisión y limpiar copia confirmada"]
+  F -->|409| H["Conservar borrador y resolver conflicto"]
+  F -->|401| I["Reautenticar sin perder borrador"]
+  F -->|Red / 5xx| D
+  F -->|422| J["Mostrar validación y corregir"]
+  H --> B
+  I --> C
+  J --> B
+  G --> K["Otros dispositivos refrescan datos"]

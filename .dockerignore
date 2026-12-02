@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+!.env.example
+backend/target
+apps/web/node_modules
+apps/web/.svelte-kit
+apps/web/build
+docs
+data
+README.md
+CHANGELOG.md
+AGENTS.md
+PROMPT_ANTIGRAVITY.md

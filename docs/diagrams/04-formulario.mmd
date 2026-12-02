@@ -1,0 +1,11 @@
+flowchart TD
+  A["Admin crea formulario"] --> B["Borrador: editar preguntas y opciones"]
+  B --> C["Validar y previsualizar"]
+  C --> D{"Esquema válido?"}
+  D -->|No| B
+  D -->|Sí| E["Publicar versión inmutable"]
+  E --> F["Respuesta fija versión e IDs"]
+  E --> G["Admin solicita modificar"]
+  G --> H["Copiar a nueva versión borrador"]
+  H --> B
+  F --> I["Analizar según versión y semántica"]

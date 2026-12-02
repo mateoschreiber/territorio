@@ -1,0 +1,20 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Rust / Cargo
+/backend/target/
+**/*.rs.bk
+
+# Node / SvelteKit
+node_modules/
+/apps/web/.svelte-kit/
+/apps/web/build/
+/apps/web/.vite/
+npm-debug.log*
+
+# Local runtime data & OS files
+/data/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,99 @@
+import { api, ApiClientError } from './api';
+import type { AuthUser, ProjectDto } from './types';
+
+function projectStorageKey(userId: string): string {
+	return `territorio_active_project_${userId}`;
+}
+
+class SessionStore {
+	user = $state<AuthUser | null>(null);
+	projects = $state<ProjectDto[]>([]);
+	activeProjectId = $state<string | null>(null);
+	initialized = $state(false);
+	loadingProjects = $state(false);
+
+	get isAdmin(): boolean {
+		return this.user?.role === 'admin';
+	}
+
+	get activeProject(): ProjectDto | null {
+		if (!this.activeProjectId) return null;
+		return this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+	}
+
+	async init(): Promise<void> {
+		try {
+			const res = await api.auth.me();
+			this.user = res.user;
+			await this.loadProjects();
+		} catch (err) {
+			if (err instanceof ApiClientError && err.status === 401) {
+				this.user = null;
+				this.projects = [];
+				this.activeProjectId = null;
+			}
+		} finally {
+			this.initialized = true;
+		}
+	}
+
+	async setAuthenticated(user: AuthUser): Promise<void> {
+		this.user = user;
+		this.initialized = true;
+		await this.loadProjects();
+	}
+
+	async loadProjects(): Promise<void> {
+		if (!this.user) {
+			this.projects = [];
+			this.activeProjectId = null;
+			return;
+		}
+		this.loadingProjects = true;
+		try {
+			const res = await api.projects.list();
+			this.projects = res.projects;
+			const saved =
+				typeof sessionStorage !== 'undefined'
+					? sessionStorage.getItem(projectStorageKey(this.user.id))
+					: null;
+			if (saved && this.projects.some((p) => p.id === saved)) {
+				this.activeProjectId = saved;
+			} else {
+				const preferred =
+					this.projects.find((p) => p.status === 'active') ?? this.projects[0] ?? null;
+				this.selectProject(preferred?.id ?? null);
+			}
+		} finally {
+			this.loadingProjects = false;
+		}
+	}
+
+	selectProject(projectId: string | null): void {
+		this.activeProjectId = projectId;
+		if (typeof sessionStorage !== 'undefined' && this.user) {
+			const key = projectStorageKey(this.user.id);
+			if (projectId) {
+				sessionStorage.setItem(key, projectId);
+			} else {
+				sessionStorage.removeItem(key);
+			}
+		}
+	}
+
+	async logout(): Promise<void> {
+		const uid = this.user?.id;
+		try {
+			await api.auth.logout();
+		} finally {
+			if (typeof sessionStorage !== 'undefined' && uid) {
+				sessionStorage.removeItem(projectStorageKey(uid));
+			}
+			this.user = null;
+			this.projects = [];
+			this.activeProjectId = null;
+		}
+	}
+}
+
+export const session = new SessionStore();

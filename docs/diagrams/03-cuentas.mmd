@@ -1,0 +1,17 @@
+flowchart TD
+  A["Solicitud de gestión de cuentas"] --> B{"Sesión válida?"}
+  B -->|No| C["401"]
+  B -->|Sí| D{"Rol admin?"}
+  D -->|No| E["403: no CRUD"]
+  D -->|Sí| F{"Operación"}
+  F -->|Crear| G["Validar datos y hash"]
+  F -->|Consultar| H["Listar / detalle sin hash"]
+  F -->|Modificar| I["Validar cambios y permisos"]
+  F -->|Desactivar / eliminar| J{"Último admin o referencias?"}
+  J -->|Último admin| K["Rechazar"]
+  J -->|Referencias| L["Desactivar y revocar sesiones"]
+  J -->|Sin referencias y permitido| M["Eliminar según política"]
+  G --> N["Persistir y auditar"]
+  I --> N
+  L --> N
+  M --> N

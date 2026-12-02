@@ -1,0 +1,10 @@
+flowchart TD
+  A["Seleccionar proyecto y filtros"] --> B["Aplicar ACL y estado finalizado/revisado"]
+  B --> C["Agregaciones SQL / PostGIS"]
+  C --> D["Indicadores y ECharts"]
+  C --> E["Distribución espacial"]
+  B --> F["Exportación autorizada"]
+  F --> G["Excluir identidad voluntaria por defecto"]
+  G --> H["GeoJSON / CSV / XLSX / GPKG vía GDAL"]
+  H --> I["ZIP opcional: fotos, IDs, diccionario, estilos"]
+  I --> J["Descarga privada / QGIS"]
