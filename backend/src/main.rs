@@ -399,5 +399,18 @@ mod tests {
             )
             .is_ok()
         );
+        // Clave desconocida debe rechazarse incluso en borrador
+        assert!(
+            validate_answers(
+                &cond_schema,
+                &json!({ "tiene_bici": false, "clave_inexistente": "basura" }),
+                false
+            )
+            .is_err()
+        );
+        // ID terminado en __other debe rechazarse para evitar colisión
+        let mut bad_id_schema = cond_schema.clone();
+        bad_id_schema.sections[0].questions[0].id = "campo__other".to_string();
+        assert!(validate_form_schema(&bad_id_schema, false).is_err());
     }
 }

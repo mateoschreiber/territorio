@@ -337,6 +337,32 @@
 		];
 	}
 
+	function priorQuestions(sIdx: number, qIdx: number): FormQuestion[] {
+		const list: FormQuestion[] = [];
+		for (let si = 0; si <= sIdx; si++) {
+			const qs = editSchema.sections[si]?.questions ?? [];
+			const end = si === sIdx ? qIdx : qs.length;
+			for (let qi = 0; qi < end; qi++) {
+				list.push(qs[qi]);
+			}
+		}
+		return list;
+	}
+
+	function setConditionTarget(q: FormQuestion, targetId: string, priors: FormQuestion[]) {
+		if (!targetId) {
+			q.condition = null;
+			return;
+		}
+		const target = priors.find((p) => p.id === targetId);
+		const defaultOp = target?.question_type === 'multi_choice' ? 'includes' : 'eq';
+		const defaultVal =
+			target?.question_type === 'boolean'
+				? true
+				: target?.options?.[0]?.id ?? '';
+		q.condition = { question_id: targetId, operator: defaultOp, value: defaultVal };
+	}
+
 	function submissionStatusBadge(status: SubmissionStatus): string {
 		switch (status) {
 			case 'draft':
@@ -788,7 +814,7 @@
 									<p class="mt-1 text-sm text-ink-muted">{editDescription}</p>
 								{/if}
 							</div>
-							{#each editSchema.sections as sec, sIdx (sec.id)}
+							{#each editSchema.sections as sec, sIdx (sIdx)}
 								<div class="rounded-lg border border-border bg-canvas p-4">
 									<h4 class="text-sm font-semibold text-ink">
 										{sIdx + 1}. {sec.title}
@@ -830,7 +856,7 @@
 								</div>
 							</div>
 
-							{#each editSchema.sections as sec, sIdx (sec.id)}
+							{#each editSchema.sections as sec, sIdx (sIdx)}
 								<div class="space-y-3 rounded-xl border border-border bg-canvas p-4">
 									<div class="flex flex-wrap items-center gap-2">
 										<input
@@ -856,7 +882,9 @@
 									</div>
 
 									<div class="space-y-2.5">
-										{#each sec.questions as q, qIdx (q.id)}
+										{#each sec.questions as q, qIdx (qIdx)}
+											{@const priors = priorQuestions(sIdx, qIdx)}
+											{@const condTarget = q.condition ? priors.find((p) => p.id === q.condition?.question_id) : undefined}
 											<div class="space-y-2 rounded-lg border border-border bg-surface p-3">
 												<div class="grid gap-2 sm:grid-cols-12">
 													<input
@@ -907,6 +935,126 @@
 														</button>
 													</div>
 												</div>
+
+												<input
+													type="text"
+													value={q.help_text ?? ''}
+													oninput={(e) => {
+														const v = (e.currentTarget as HTMLInputElement).value;
+														q.help_text = v.trim() ? v : null;
+													}}
+													placeholder="Texto de ayuda opcional (instrucción breve para el facilitador)"
+													class="w-full rounded-lg border border-border bg-canvas px-3 py-1.5 text-xs text-ink"
+												/>
+
+												{#if q.question_type === 'scale'}
+													<div class="grid gap-2 border-t border-border pt-2 sm:grid-cols-4">
+														<label class="text-xs text-ink-muted">
+															Mínimo
+															<input
+																type="number"
+																bind:value={q.scale_min}
+																class="mt-0.5 w-full rounded border border-border bg-canvas px-2 py-1 text-xs text-ink"
+															/>
+														</label>
+														<label class="text-xs text-ink-muted">
+															Máximo
+															<input
+																type="number"
+																bind:value={q.scale_max}
+																class="mt-0.5 w-full rounded border border-border bg-canvas px-2 py-1 text-xs text-ink"
+															/>
+														</label>
+														<label class="text-xs text-ink-muted">
+															Etiqueta mín.
+															<input
+																type="text"
+																bind:value={q.scale_min_label}
+																class="mt-0.5 w-full rounded border border-border bg-canvas px-2 py-1 text-xs text-ink"
+															/>
+														</label>
+														<label class="text-xs text-ink-muted">
+															Etiqueta máx.
+															<input
+																type="text"
+																bind:value={q.scale_max_label}
+																class="mt-0.5 w-full rounded border border-border bg-canvas px-2 py-1 text-xs text-ink"
+															/>
+														</label>
+													</div>
+												{/if}
+
+												{#if priors.length > 0}
+													<div class="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-xs">
+														<span class="font-medium text-ink-muted">Mostrar si:</span>
+														<select
+															value={q.condition?.question_id ?? ''}
+															onchange={(e) =>
+																setConditionTarget(
+																	q,
+																	(e.currentTarget as HTMLSelectElement).value,
+																	priors
+																)}
+															class="rounded border border-border bg-canvas px-2 py-1 text-xs text-ink"
+														>
+															<option value="">Siempre visible</option>
+															{#each priors as p (p.id)}
+																<option value={p.id}>{p.label} ({p.id})</option>
+															{/each}
+														</select>
+														{#if q.condition}
+															<select
+																bind:value={q.condition.operator}
+																class="rounded border border-border bg-canvas px-2 py-1 text-xs text-ink"
+															>
+																<option value="eq">es igual a</option>
+																<option value="ne">es distinto de</option>
+																<option value="includes">incluye</option>
+															</select>
+															{#if condTarget?.question_type === 'boolean'}
+																<select
+																	value={q.condition.value === true ? 'true' : 'false'}
+																	onchange={(e) => {
+																		if (q.condition) {
+																			q.condition.value =
+																				(e.currentTarget as HTMLSelectElement).value === 'true';
+																		}
+																	}}
+																	class="rounded border border-border bg-canvas px-2 py-1 text-xs text-ink"
+																>
+																	<option value="true">Sí</option>
+																	<option value="false">No</option>
+																</select>
+															{:else if condTarget?.options && condTarget.options.length > 0}
+																<select
+																	value={String(q.condition.value ?? '')}
+																	onchange={(e) => {
+																		if (q.condition) {
+																			q.condition.value = (e.currentTarget as HTMLSelectElement).value;
+																		}
+																	}}
+																	class="rounded border border-border bg-canvas px-2 py-1 text-xs text-ink"
+																>
+																	{#each condTarget.options as opt (opt.id)}
+																		<option value={opt.id}>{opt.label}</option>
+																	{/each}
+																</select>
+															{:else}
+																<input
+																	type="text"
+																	value={String(q.condition.value ?? '')}
+																	oninput={(e) => {
+																		if (q.condition) {
+																			q.condition.value = (e.currentTarget as HTMLInputElement).value;
+																		}
+																	}}
+																	placeholder="Valor"
+																	class="rounded border border-border bg-canvas px-2 py-1 text-xs text-ink"
+																/>
+															{/if}
+														{/if}
+													</div>
+												{/if}
 
 												{#if ['single_choice', 'multi_choice', 'select'].includes(q.question_type)}
 													<div class="space-y-1.5 border-t border-border pt-2">

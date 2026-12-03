@@ -83,6 +83,7 @@
    - Admin `PATCH /admin-edit` sin motivo -> `422`, con motivo -> `200 reviewed`.
    - `DELETE /api/v1/users/{fac}` con `submissions` referenciados -> `SAVEPOINT` devuelve `action: "deactivated"` y revoca sesión (`401`).
 6. `docker compose restart` + consulta `psql` -> `submissions` (`reviewed: 1`) y `audit_events` (`10` tipos de evento) persistidos.
+7. **Ajustes post-review (2026-12-03):** resueltos los 10 hallazgos de `ponytail-review`: sincronización de borradores serializada sin colisiones `409` ni falsos «confirmado» (`editVersion` + cola única), limpieza de `?new=1` tras sincronizar/finalizar, purga de `voluntaryData` en IndexedDB al confirmar sync (`markDraftSynced(..., true)`), rechazo `422` de claves desconocidas en `validate_answers` y de IDs terminados en `__other`, proyección liviana en `list_forms`, clave estable en el editor del constructor, edición de escalas/ayuda/condicionales declarativas, resumen legible con etiquetas y script reproducible versionado en `scripts/smoke.ps1` (`SMOKE_ALL_PASSED` verificado sobre imágenes reconstruidas).
 
 ### Siguiente fase (requiere aprobación explícita)
 **Fase 3 — Mapa y fotos**: `marker_types`, `geo_features` (Point 4326 con GiST), `files`/`feature_files`/`response_files`, MapLibre GL JS con fuente GeoJSON/clustering y subida privada de fotografías (redimensionado, miniaturas, borrado EXIF).

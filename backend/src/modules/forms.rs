@@ -184,11 +184,11 @@ fn validate_semantic_id(id: &str, kind: &str) -> Result<(), AppError> {
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
-    if !valid || id == "__other__" {
+    if !valid || id == "__other__" || id.ends_with("__other") {
         return Err(AppError::unprocessable(
             "invalid_schema_id",
             format!(
-                "El identificador de {kind} '{id}' debe usar 2–64 caracteres [a-z0-9_-] e iniciar con letra."
+                "El identificador de {kind} '{id}' debe usar 2–64 caracteres [a-z0-9_-], iniciar con letra y no terminar en '__other'."
             ),
         ));
     }
@@ -398,6 +398,31 @@ pub fn validate_answers(
     };
 
     let mut errors = Vec::new();
+
+    let mut allowed_keys = HashSet::new();
+    for sec in &schema.sections {
+        for q in &sec.questions {
+            allowed_keys.insert(q.id.clone());
+            if q.allow_other {
+                allowed_keys.insert(format!("{}__other", q.id));
+            }
+        }
+    }
+    for (key, val) in map {
+        if !allowed_keys.contains(key) {
+            errors.push(FieldValidationError {
+                question_id: key.clone(),
+                message: "Clave de respuesta no permitida por el formulario.".to_string(),
+            });
+        } else if key.ends_with("__other") {
+            if let Err(msg) = is_non_empty_text(Some(val), 300) {
+                errors.push(FieldValidationError {
+                    question_id: key.clone(),
+                    message: msg,
+                });
+            }
+        }
+    }
 
     for sec in &schema.sections {
         for q in &sec.questions {
@@ -928,6 +953,16 @@ fn validate_form_title(title: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
+#[derive(FromRow)]
+struct FormVersionMetaRow {
+    id: Uuid,
+    form_id: Uuid,
+    version_number: i32,
+    status: String,
+    published_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+}
+
 pub async fn list_forms(
     user: AuthUser,
     State(state): State<AppState>,
@@ -948,9 +983,9 @@ pub async fn list_forms(
     .fetch_all(&state.pool)
     .await?;
 
-    let versions = sqlx::query_as::<_, FormVersionDto>(
+    let versions = sqlx::query_as::<_, FormVersionMetaRow>(
         r#"
-        SELECT id, form_id, project_id, version_number, status, schema_json, ui_json, published_at, created_at, updated_at
+        SELECT id, form_id, version_number, status, published_at, updated_at
         FROM form_versions
         WHERE project_id = $1
         ORDER BY version_number DESC

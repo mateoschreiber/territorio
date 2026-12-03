@@ -78,6 +78,10 @@ Requisitos: Docker y Docker Compose v2+.
   ```bash
   docker run --rm -v "${PWD}:/work" -w /work/backend rust:1.100-bookworm cargo test --locked
   ```
+- **Smoke test end-to-end (PowerShell contra `http://localhost:8080`)**:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts\smoke.ps1 -AdminPassword "TuClaveAdminActual"
+  ```
 - **HTTPS en acceso remoto / instalación móvil**: para instalar la PWA y usar GPS/cámara fuera de `localhost`, configura un dominio real en `CADDY_SITE_ADDRESS` (ej. `territorio.ejemplo.org`), cambia `COOKIE_SECURE=true` y actualiza `ALLOWED_ORIGINS=https://territorio.ejemplo.org` en `.env`. Caddy gestionará los certificados TLS automáticamente en los puertos 80/443.
 
 ## Documentación

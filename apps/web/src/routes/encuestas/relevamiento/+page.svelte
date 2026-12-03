@@ -65,6 +65,9 @@
 	let adminTargetStatus = $state<'reviewed' | 'finalized' | 'archived'>('reviewed');
 
 	let syncTimer: ReturnType<typeof setTimeout> | null = null;
+	let editVersion = 0;
+	let activeSyncPromise: Promise<boolean> | null = null;
+	let syncQueued = false;
 
 	onMount(() => {
 		initSubmission();
@@ -104,9 +107,10 @@
 		loading = true;
 		errorMessage = '';
 
+		let local: Awaited<ReturnType<typeof getLocalDraft>> = null;
 		try {
-			const local = await getLocalDraft(submissionId, uid);
-			if (local && (isNewParam || local.syncState !== 'synced')) {
+			local = await getLocalDraft(submissionId, uid);
+			if (local && local.syncState !== 'synced') {
 				formId = local.formId;
 				formTitle = local.formTitle;
 				formVersionId = local.formVersionId;
@@ -122,7 +126,7 @@
 				return;
 			}
 
-			if (isNewParam && initialFvId) {
+			if (isNewParam && initialFvId && !local) {
 				const formsRes = await api.forms.list(pid);
 				const matchForm = formsRes.forms.find((f) => f.published_version?.id === initialFvId);
 				if (!matchForm) {
@@ -165,8 +169,22 @@
 				currentStep = schema.sections.length;
 			}
 		} catch (err) {
-			errorMessage =
-				err instanceof ApiClientError ? err.message : 'No se pudo cargar el relevamiento.';
+			if (local) {
+				formId = local.formId;
+				formTitle = local.formTitle;
+				formVersionId = local.formVersionId;
+				versionNumber = local.versionNumber;
+				schema = local.schema;
+				participationMode = local.participationMode;
+				voluntaryData = { ...local.voluntaryData };
+				answers = { ...local.answers };
+				serverRevision = local.serverRevision;
+				syncState = 'error';
+				errorMessage = 'Sin conexión con el servidor; trabajando sobre la última copia local.';
+			} else {
+				errorMessage =
+					err instanceof ApiClientError ? err.message : 'No se pudo cargar el relevamiento.';
+			}
 		} finally {
 			loading = false;
 		}
@@ -197,43 +215,75 @@
 
 	function scheduleSync() {
 		if (status !== 'draft') return;
+		editVersion += 1;
 		persistLocally('pending');
 		if (syncTimer) clearTimeout(syncTimer);
 		syncTimer = setTimeout(() => {
-			syncDraftToServer();
+			syncTimer = null;
+			void syncDraftToServer();
 		}, 1200);
 	}
 
 	async function syncDraftToServer(): Promise<boolean> {
 		if (!session.activeProjectId || status !== 'draft' || !formVersionId) return false;
-		try {
-			const res = await api.submissions.upsert(session.activeProjectId, submissionId, {
-				form_version_id: formVersionId,
-				participation_mode: participationMode,
-				started: true,
-				answers,
-				voluntary_data: participationMode === 'voluntary' ? voluntaryData : null,
-				expected_revision: serverRevision ?? undefined
-			});
-			serverRevision = res.submission.revision;
-			conflictServerRevision = null;
-			syncState = 'synced';
-			await markDraftSynced(submissionId, res.submission.revision, false);
-			return true;
-		} catch (err) {
-			if (err instanceof ApiClientError && err.status === 409) {
-				const srvRev =
-					typeof err.details?.current_revision === 'number'
-						? err.details.current_revision
-						: null;
-				conflictServerRevision = srvRev;
-				await persistLocally('conflict', err.message);
-			} else {
-				const msg = err instanceof ApiClientError ? err.message : 'Sin conexión';
-				await persistLocally('error', msg);
-			}
-			return false;
+		if (activeSyncPromise) {
+			syncQueued = true;
+			return activeSyncPromise;
 		}
+
+		const run = async (): Promise<boolean> => {
+			const sentEditVersion = editVersion;
+			const pid = session.activeProjectId;
+			if (!pid) return false;
+			try {
+				const res = await api.submissions.upsert(pid, submissionId, {
+					form_version_id: formVersionId,
+					participation_mode: participationMode,
+					started: true,
+					answers,
+					voluntary_data: participationMode === 'voluntary' ? voluntaryData : null,
+					expected_revision: serverRevision ?? undefined
+				});
+				serverRevision = res.submission.revision;
+				conflictServerRevision = null;
+				if (isNewParam) {
+					await goto(`/encuestas/relevamiento?id=${encodeURIComponent(submissionId)}`, {
+						replaceState: true,
+						noScroll: true
+					});
+				}
+				if (editVersion === sentEditVersion) {
+					syncState = 'synced';
+					await markDraftSynced(submissionId, res.submission.revision, true);
+				} else {
+					syncState = 'pending';
+					syncQueued = true;
+				}
+				return true;
+			} catch (err) {
+				if (err instanceof ApiClientError && err.status === 409) {
+					const srvRev =
+						typeof err.details?.current_revision === 'number'
+							? err.details.current_revision
+							: null;
+					conflictServerRevision = srvRev;
+					await persistLocally('conflict', err.message);
+				} else {
+					const msg = err instanceof ApiClientError ? err.message : 'Sin conexión';
+					await persistLocally('error', msg);
+				}
+				return false;
+			} finally {
+				activeSyncPromise = null;
+				if (syncQueued && status === 'draft') {
+					syncQueued = false;
+					void syncDraftToServer();
+				}
+			}
+		};
+
+		activeSyncPromise = run();
+		return activeSyncPromise;
 	}
 
 	async function resolveConflictOverwrite() {
@@ -298,6 +348,13 @@
 		}
 		busy = true;
 		try {
+			if (syncTimer) {
+				clearTimeout(syncTimer);
+				syncTimer = null;
+			}
+			if (activeSyncPromise) {
+				await activeSyncPromise;
+			}
 			if (syncState !== 'synced' || serverRevision === null) {
 				const ok = await syncDraftToServer();
 				if (!ok || serverRevision === null) {
@@ -314,6 +371,10 @@
 			status = res.submission.status;
 			serverRevision = res.submission.revision;
 			syncState = 'synced';
+			await goto(`/encuestas/relevamiento?id=${encodeURIComponent(submissionId)}`, {
+				replaceState: true,
+				noScroll: true
+			});
 			successMessage = 'Relevamiento finalizado y guardado en el servidor.';
 		} catch (err) {
 			errorMessage =
@@ -353,6 +414,36 @@
 	function isReadOnly(q: FormQuestion): boolean {
 		void q;
 		return status !== 'draft' && !adminEditOpen;
+	}
+
+	function formatAnswer(q: FormQuestion, ans: Record<string, unknown>): string {
+		const val = ans[q.id];
+		if (val === undefined || val === null || val === '') return '—';
+		const otherText = typeof ans[`${q.id}__other`] === 'string' ? (ans[`${q.id}__other`] as string).trim() : '';
+		const optLabel = (id: string) =>
+			id === '__other__'
+				? otherText
+					? `Otros: ${otherText}`
+					: 'Otros'
+				: (q.options?.find((o) => o.id === id)?.label ?? id);
+
+		switch (q.question_type) {
+			case 'boolean':
+				return val === true ? 'Sí' : val === false ? 'No' : '—';
+			case 'single_choice':
+			case 'select':
+				return typeof val === 'string' ? optLabel(val) : '—';
+			case 'multi_choice':
+				return Array.isArray(val) && val.length > 0
+					? val.map((item) => optLabel(String(item))).join(', ')
+					: '—';
+			case 'scale':
+				return `${val} / ${q.scale_max ?? 5}`;
+			case 'file':
+				return Array.isArray(val) && val.length > 0 ? `${val.length} adjunto(s)` : '—';
+			default:
+				return String(val);
+		}
 	}
 </script>
 
@@ -879,9 +970,7 @@
 										<div>
 											<dt class="font-medium text-ink-muted">{q.label}:</dt>
 											<dd class="text-ink">
-												{answers[q.id] === undefined || answers[q.id] === null
-													? '—'
-													: JSON.stringify(answers[q.id])}
+												{formatAnswer(q, answers)}
 											</dd>
 										</div>
 									{/if}
