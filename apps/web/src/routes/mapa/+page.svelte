@@ -7,6 +7,7 @@
 		List,
 		Map as MapIcon,
 		Plus,
+		Minus,
 		Camera,
 		Trash2,
 		X,
@@ -14,11 +15,24 @@
 		AlertCircle,
 		Sparkles,
 		Pencil,
-		SlidersHorizontal
+		SlidersHorizontal,
+		Search,
+		LocateFixed,
+		ArrowRight
 	} from '@lucide/svelte';
 	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
-	import { formatDate } from '$lib/format';
+	import ModalDialog from '$lib/components/ModalDialog.svelte';
+	import {
+		BASEMAPS,
+		DEFAULT_MAP_CENTER,
+		DEFAULT_MAP_ZOOM,
+		captureMethodLabel,
+		formatDateTime,
+		submissionBadgeClass,
+		submissionStatusLabel,
+		type BasemapId
+	} from '$lib/format';
 	import type {
 		CaptureMethod,
 		GeoFeature,
@@ -36,15 +50,20 @@
 	let mapInstance: MapInstance | null = null;
 	let maplibreRef: MapLibreModule | null = null;
 
-	let mobileView = $state<'map' | 'list'>('map');
-	let desktopTab = $state<'list' | 'capture' | 'categories'>('list');
-	let mobileSheetOpen = $state<'none' | 'capture' | 'detail' | 'categories'>('none');
+	let viewMode = $state<'map' | 'list'>('map');
+	let activeBasemap = $state<BasemapId>('editorial');
+	let placingPin = $state(false);
+	let desktopPanel = $state<'none' | 'detail' | 'capture'>('none');
+	let mobileSheet = $state<'none' | 'detail' | 'capture'>('none');
+	let categoriesModalOpen = $state(false);
+	let lightboxPhoto = $state<{ url: string; label: string } | null>(null);
 
 	let markerTypes = $state<MarkerTypeDto[]>([]);
 	let features = $state<GeoFeature[]>([]);
 	let truncated = $state(false);
 	let filterCategoryId = $state('');
 	let filterStatus = $state<SubmissionStatus | ''>('');
+	let searchQuery = $state('');
 
 	let selectedFeature = $state<GeoFeature | null>(null);
 	let loading = $state(false);
@@ -52,7 +71,11 @@
 	let errorMessage = $state('');
 	let successMessage = $state('');
 
-	// Capture form state
+	// Live map center readout
+	let viewCenterLon = $state(DEFAULT_MAP_CENTER[0]);
+	let viewCenterLat = $state(DEFAULT_MAP_CENTER[1]);
+
+	// Capture / edit form state
 	let captureFeatureId = $state('');
 	let captureSubmissionId = $state<string | null>(null);
 	let captureRevision = $state<number | null>(null);
@@ -61,8 +84,8 @@
 	let captureMethod = $state<CaptureMethod>('manual');
 	let captureAccuracy = $state<number | null>(null);
 	let captureOriginalFix = $state<[number, number] | null>(null);
-	let captureLon = $state(-57.5759);
-	let captureLat = $state(-25.2637);
+	let captureLon = $state(DEFAULT_MAP_CENTER[0]);
+	let captureLat = $state(DEFAULT_MAP_CENTER[1]);
 	let gpsLoading = $state(false);
 	let pendingPhotos = $state<File[]>([]);
 	let activeFeaturePhotos = $state<GeoFeature['properties']['photos']>([]);
@@ -83,11 +106,40 @@
 	let lastProjectId: string | null = null;
 
 	const activeCategories = $derived(markerTypes.filter((m) => m.active));
-	const isCaptureMode = $derived(
-		desktopTab === 'capture' || mobileSheetOpen === 'capture'
-	);
+
+	const visibleFeatures = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
+		if (!q) return features;
+		return features.filter((f) => {
+			const cat = f.properties.category_snapshot?.label?.toLowerCase() ?? '';
+			const comment = f.properties.comment?.toLowerCase() ?? '';
+			const author = f.properties.facilitator_name?.toLowerCase() ?? '';
+			return cat.includes(q) || comment.includes(q) || author.includes(q);
+		});
+	});
+
+	const categoryCounts = $derived.by(() => {
+		const counts = new Map<string, number>();
+		for (const f of visibleFeatures) {
+			const id = f.properties.marker_type_id;
+			counts.set(id, (counts.get(id) ?? 0) + 1);
+		}
+		return counts;
+	});
+
+	function getProjectCenterAndZoom(): { center: [number, number]; zoom: number } {
+		const cfgMap = session.activeProject?.config?.map;
+		return {
+			center: cfgMap?.center ?? DEFAULT_MAP_CENTER,
+			zoom: cfgMap?.zoom ?? DEFAULT_MAP_ZOOM
+		};
+	}
 
 	onMount(async () => {
+		const cfgBasemap = session.activeProject?.config?.map?.basemap;
+		if (cfgBasemap && cfgBasemap in BASEMAPS) {
+			activeBasemap = cfgBasemap;
+		}
 		const pid = session.activeProjectId;
 		if (pid) {
 			lastProjectId = pid;
@@ -107,16 +159,33 @@
 		if (pid && pid !== lastProjectId) {
 			lastProjectId = pid;
 			selectedFeature = null;
+			desktopPanel = 'none';
+			mobileSheet = 'none';
+			placingPin = false;
 			loadProjectMapData(pid).then(() => {
-				if (mapInstance && session.activeProject?.config?.map?.center) {
-					const [lon, lat] = session.activeProject.config.map.center;
-					mapInstance.jumpTo({
-						center: [lon, lat],
-						zoom: session.activeProject.config.map.zoom ?? 13
-					});
+				const { center, zoom } = getProjectCenterAndZoom();
+				viewCenterLon = center[0];
+				viewCenterLat = center[1];
+				if (mapInstance) {
+					mapInstance.jumpTo({ center, zoom });
 				}
 				refreshFeatures();
 			});
+		}
+	});
+
+	$effect(() => {
+		syncSourceData();
+	});
+
+	$effect(() => {
+		if (!mapInstance || !mapReady) return;
+		if (mapInstance.getLayer('selected-point-ring')) {
+			mapInstance.setFilter('selected-point-ring', [
+				'all',
+				['!', ['has', 'point_count']],
+				['==', ['get', 'id'], selectedFeature?.id ?? '']
+			]);
 		}
 	});
 
@@ -127,11 +196,12 @@
 		maplibreRef = mod.default as unknown as MapLibreModule;
 
 		const cfgMap = session.activeProject?.config?.map;
-		const center: [number, number] = cfgMap?.center ?? [-57.5759, -25.2637];
-		const zoom = cfgMap?.zoom ?? 13;
-		const tileUrl = cfgMap?.tile_url ?? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-		const attribution = cfgMap?.attribution ?? '© OpenStreetMap contributors';
+		const { center, zoom } = getProjectCenterAndZoom();
+		const streetsTileUrl = cfgMap?.tile_url ?? BASEMAPS.streets.tileUrl;
+		const streetsAttr = cfgMap?.attribution ?? BASEMAPS.streets.attribution;
 
+		viewCenterLon = center[0];
+		viewCenterLat = center[1];
 		captureLon = center[0];
 		captureLat = center[1];
 
@@ -139,35 +209,73 @@
 			container: mapContainer,
 			center,
 			zoom,
+			attributionControl: false,
 			style: {
 				version: 8,
 				sources: {
-					osm: {
+					editorial: {
 						type: 'raster',
-						tiles: [tileUrl],
+						tiles: [BASEMAPS.editorial.tileUrl],
 						tileSize: 256,
-						attribution
+						attribution: BASEMAPS.editorial.attribution
+					},
+					streets: {
+						type: 'raster',
+						tiles: [streetsTileUrl],
+						tileSize: 256,
+						attribution: streetsAttr
+					},
+					satellite: {
+						type: 'raster',
+						tiles: [BASEMAPS.satellite.tileUrl],
+						tileSize: 256,
+						attribution: BASEMAPS.satellite.attribution
 					}
 				},
 				layers: [
 					{
-						id: 'osm-tiles',
+						id: 'basemap-editorial',
 						type: 'raster',
-						source: 'osm'
+						source: 'editorial',
+						layout: { visibility: activeBasemap === 'editorial' ? 'visible' : 'none' }
+					},
+					{
+						id: 'basemap-streets',
+						type: 'raster',
+						source: 'streets',
+						layout: { visibility: activeBasemap === 'streets' ? 'visible' : 'none' }
+					},
+					{
+						id: 'basemap-satellite',
+						type: 'raster',
+						source: 'satellite',
+						layout: { visibility: activeBasemap === 'satellite' ? 'visible' : 'none' }
 					}
 				]
 			}
 		});
 
-		map.addControl(new maplibreRef.NavigationControl({ showCompass: false }), 'top-right');
+		map.addControl(new maplibreRef.AttributionControl({ compact: true }), 'bottom-right');
+		map.addControl(new maplibreRef.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
 
 		map.on('load', () => {
 			map.addSource('territorio-features', {
 				type: 'geojson',
-				data: toGeoJsonCollection(features),
+				data: toGeoJsonCollection(visibleFeatures),
 				cluster: true,
 				clusterMaxZoom: 15,
-				clusterRadius: 45
+				clusterRadius: 48
+			});
+
+			map.addLayer({
+				id: 'clusters-halo',
+				type: 'circle',
+				source: 'territorio-features',
+				filter: ['has', 'point_count'],
+				paint: {
+					'circle-color': 'rgba(31, 92, 69, 0.22)',
+					'circle-radius': ['step', ['get', 'point_count'], 24, 25, 30, 100, 36]
+				}
 			});
 
 			map.addLayer({
@@ -177,8 +285,8 @@
 				filter: ['has', 'point_count'],
 				paint: {
 					'circle-color': '#1F5C45',
-					'circle-radius': ['step', ['get', 'point_count'], 18, 25, 24, 100, 30],
-					'circle-stroke-width': 2,
+					'circle-radius': ['step', ['get', 'point_count'], 17, 25, 22, 100, 27],
+					'circle-stroke-width': 2.5,
 					'circle-stroke-color': '#FFFFFF'
 				}
 			});
@@ -198,13 +306,26 @@
 			});
 
 			map.addLayer({
+				id: 'selected-point-ring',
+				type: 'circle',
+				source: 'territorio-features',
+				filter: ['all', ['!', ['has', 'point_count']], ['==', ['get', 'id'], '']],
+				paint: {
+					'circle-color': 'rgba(31, 92, 69, 0.22)',
+					'circle-radius': 17,
+					'circle-stroke-width': 2,
+					'circle-stroke-color': '#1F5C45'
+				}
+			});
+
+			map.addLayer({
 				id: 'unclustered-point',
 				type: 'circle',
 				source: 'territorio-features',
 				filter: ['!', ['has', 'point_count']],
 				paint: {
 					'circle-color': ['coalesce', ['get', 'markerColor'], '#1F5C45'],
-					'circle-radius': 9,
+					'circle-radius': 9.5,
 					'circle-stroke-width': 2.5,
 					'circle-stroke-color': '#FFFFFF'
 				}
@@ -221,21 +342,30 @@
 			});
 
 			map.on('click', 'unclustered-point', (e) => {
+				if (placingPin) return;
 				const id = e.features?.[0]?.properties?.id;
 				const match = features.find((f) => f.id === id);
 				if (match) openFeatureDetail(match);
 			});
 
-			map.on('mouseenter', 'unclustered-point', () => {
-				map.getCanvas().style.cursor = 'pointer';
-			});
-			map.on('mouseleave', 'unclustered-point', () => {
-				map.getCanvas().style.cursor = '';
+			for (const layerId of ['clusters', 'unclustered-point']) {
+				map.on('mouseenter', layerId, () => {
+					map.getCanvas().style.cursor = 'pointer';
+				});
+				map.on('mouseleave', layerId, () => {
+					map.getCanvas().style.cursor = '';
+				});
+			}
+
+			map.on('move', () => {
+				const c = map.getCenter();
+				viewCenterLon = Number(c.lng.toFixed(5));
+				viewCenterLat = Number(c.lat.toFixed(5));
 			});
 
 			map.on('moveend', () => {
 				const c = map.getCenter();
-				if (isCaptureMode) {
+				if (placingPin) {
 					updateCaptureCenter(c.lng, c.lat);
 				}
 				if (moveDebounce) clearTimeout(moveDebounce);
@@ -250,6 +380,17 @@
 		});
 
 		mapInstance = map;
+	}
+
+	function setBasemap(next: BasemapId) {
+		activeBasemap = next;
+		if (!mapInstance || !mapReady) return;
+		for (const id of Object.keys(BASEMAPS) as BasemapId[]) {
+			const layerId = `basemap-${id}`;
+			if (mapInstance.getLayer(layerId)) {
+				mapInstance.setLayoutProperty(layerId, 'visibility', id === next ? 'visible' : 'none');
+			}
+		}
 	}
 
 	function toGeoJsonCollection(list: GeoFeature[]): GeoJSON.FeatureCollection {
@@ -273,7 +414,7 @@
 		const src = mapInstance.getSource('territorio-features') as
 			| import('maplibre-gl').GeoJSONSource
 			| undefined;
-		src?.setData(toGeoJsonCollection(features));
+		src?.setData(toGeoJsonCollection(visibleFeatures));
 	}
 
 	async function loadProjectMapData(projectId: string) {
@@ -297,7 +438,7 @@
 		const pid = session.activeProjectId;
 		if (!pid) return;
 		let bbox: string | undefined;
-		if (mapInstance && mapReady) {
+		if (mapInstance && mapReady && viewMode === 'map') {
 			const b = mapInstance.getBounds();
 			bbox = `${b.getWest().toFixed(6)},${b.getSouth().toFixed(6)},${b.getEast().toFixed(6)},${b.getNorth().toFixed(6)}`;
 		}
@@ -311,7 +452,6 @@
 			});
 			features = res.features;
 			truncated = res.truncated;
-			syncSourceData();
 		} catch (err) {
 			errorMessage = err instanceof ApiClientError ? err.message : 'Error cargando marcadores.';
 		}
@@ -334,6 +474,7 @@
 		errorMessage = '';
 		successMessage = '';
 		selectedFeature = null;
+		viewMode = 'map';
 		captureFeatureId = crypto.randomUUID();
 		captureSubmissionId = linkedSubmissionId || null;
 		captureRevision = null;
@@ -349,12 +490,30 @@
 			captureLon = Number(c.lng.toFixed(6));
 			captureLat = Number(c.lat.toFixed(6));
 		}
-		desktopTab = 'capture';
-		mobileSheetOpen = 'capture';
+		desktopPanel = 'none';
+		mobileSheet = 'none';
+		placingPin = true;
+	}
+
+	function confirmPinPlacement() {
+		if (mapInstance) {
+			const c = mapInstance.getCenter();
+			updateCaptureCenter(c.lng, c.lat);
+		}
+		placingPin = false;
+		desktopPanel = 'capture';
+		if (window.innerWidth < 1024) {
+			mobileSheet = 'capture';
+		}
+	}
+
+	function cancelPinPlacement() {
+		placingPin = false;
 	}
 
 	function openFeatureDetail(f: GeoFeature) {
 		selectedFeature = f;
+		placingPin = false;
 		captureFeatureId = f.id;
 		captureSubmissionId = f.properties.submission_id;
 		captureRevision = f.properties.revision;
@@ -369,13 +528,31 @@
 		pendingPhotos = [];
 		confirmDeleteFeature = false;
 		adminFeatureReason = '';
-		mobileSheetOpen = 'detail';
-		mapInstance?.easeTo({ center: f.geometry.coordinates, zoom: Math.max(mapInstance.getZoom(), 16) });
+		viewMode = 'map';
+		desktopPanel = 'detail';
+		if (window.innerWidth < 1024) {
+			mobileSheet = 'detail';
+		}
+		mapInstance?.easeTo({
+			center: f.geometry.coordinates,
+			zoom: Math.max(mapInstance.getZoom(), 16)
+		});
 	}
 
-	function requestGpsFix() {
+	function closeInspector() {
+		desktopPanel = 'none';
+		mobileSheet = 'none';
+		selectedFeature = null;
+	}
+
+	function centerOnProject() {
+		const { center, zoom } = getProjectCenterAndZoom();
+		mapInstance?.easeTo({ center, zoom });
+	}
+
+	function requestGpsFix(forCapture: boolean) {
 		if (!('geolocation' in navigator)) {
-			errorMessage = 'Este dispositivo no expone geolocalización; usa la ubicación manual en el mapa.';
+			errorMessage = 'Este dispositivo no expone geolocalización; ubica el punto manualmente.';
 			return;
 		}
 		gpsLoading = true;
@@ -385,29 +562,26 @@
 				gpsLoading = false;
 				const lon = Number(pos.coords.longitude.toFixed(6));
 				const lat = Number(pos.coords.latitude.toFixed(6));
-				captureLon = lon;
-				captureLat = lat;
-				captureMethod = 'gps';
-				captureAccuracy = Math.round(pos.coords.accuracy);
-				captureOriginalFix = [lon, lat];
+				if (forCapture) {
+					captureLon = lon;
+					captureLat = lat;
+					captureMethod = 'gps';
+					captureAccuracy = Math.round(pos.coords.accuracy);
+					captureOriginalFix = [lon, lat];
+				}
 				mapInstance?.easeTo({ center: [lon, lat], zoom: 17 });
 			},
 			() => {
 				gpsLoading = false;
-				captureMethod = 'manual';
-				captureAccuracy = null;
-				captureOriginalFix = null;
-				errorMessage = 'No se pudo obtener GPS (permiso denegado o señal débil). Posiciona el mapa manualmente.';
+				if (forCapture) {
+					captureMethod = 'manual';
+					captureAccuracy = null;
+					captureOriginalFix = null;
+				}
+				errorMessage = 'No se pudo obtener GPS. Posiciona el mapa manualmente.';
 			},
 			{ enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
 		);
-	}
-
-	function confirmMapCenter() {
-		if (!mapInstance) return;
-		const c = mapInstance.getCenter();
-		updateCaptureCenter(c.lng, c.lat);
-		successMessage = `Ubicación confirmada (${captureLat}, ${captureLon}).`;
 	}
 
 	function handlePhotoSelect(event: Event) {
@@ -445,7 +619,7 @@
 				activeFeaturePhotos = [...activeFeaturePhotos, uploaded];
 			}
 			pendingPhotos = [];
-			successMessage = 'Punto guardado en el servidor.';
+			successMessage = 'Punto guardado correctamente.';
 			await refreshFeatures();
 			const updated = features.find((f) => f.id === saved.id) ?? saved;
 			openFeatureDetail(updated);
@@ -464,12 +638,11 @@
 		try {
 			const sub = await api.submissions.get(pid, selectedFeature.properties.submission_id);
 			await api.submissions.finalize(pid, sub.submission.id, sub.submission.revision);
-			successMessage = 'Relevamiento de mapa finalizado.';
+			successMessage = 'Relevamiento finalizado.';
 			await refreshFeatures();
-			selectedFeature = null;
-			mobileSheetOpen = 'none';
+			closeInspector();
 		} catch (err) {
-			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo finalizar el relevamiento.';
+			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo finalizar.';
 		} finally {
 			busy = false;
 		}
@@ -482,10 +655,9 @@
 		errorMessage = '';
 		try {
 			await api.features.remove(pid, selectedFeature.id);
-			selectedFeature = null;
+			closeInspector();
 			confirmDeleteFeature = false;
-			mobileSheetOpen = 'none';
-			successMessage = 'Marcador eliminado.';
+			successMessage = 'Punto eliminado.';
 			await refreshFeatures();
 		} catch (err) {
 			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo eliminar el punto.';
@@ -524,7 +696,7 @@
 				expected_revision: selectedFeature.properties.revision
 			});
 			adminFeatureReason = '';
-			successMessage = 'Corrección administrativa registrada en auditoría.';
+			successMessage = 'Corrección registrada en auditoría.';
 			await refreshFeatures();
 			openFeatureDetail(updated);
 		} catch (err) {
@@ -546,9 +718,9 @@
 			if (!captureMarkerTypeId && activeCategories.length > 0) {
 				captureMarkerTypeId = activeCategories[0].id;
 			}
-			successMessage = 'Categorías base de Villa Cándida cargadas.';
+			successMessage = 'Categorías base cargadas.';
 		} catch (err) {
-			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudieron cargar las categorías.';
+			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudieron cargar.';
 		} finally {
 			busy = false;
 		}
@@ -572,7 +744,7 @@
 			newCatLabel = '';
 			successMessage = 'Categoría creada.';
 		} catch (err) {
-			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo crear la categoría.';
+			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo crear.';
 		} finally {
 			busy = false;
 		}
@@ -590,7 +762,7 @@
 			const mtRes = await api.markerTypes.list(pid);
 			markerTypes = mtRes.marker_types;
 		} catch (err) {
-			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo actualizar la categoría.';
+			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo actualizar.';
 		} finally {
 			busy = false;
 		}
@@ -598,611 +770,867 @@
 </script>
 
 <svelte:head>
-	<title>Mapa y fotos · Territorio</title>
+	<title>Mapa · Territorio</title>
 </svelte:head>
 
 {#if !session.activeProject}
-	<section class="rounded-xl border border-border bg-surface p-6 text-center">
-		<p class="text-base font-semibold text-ink">Selecciona un proyecto activo</p>
-		<p class="mt-1 text-sm text-ink-muted">
-			Elige un proyecto antes de abrir el mapa de relevamiento.
-		</p>
-		<a
-			href="/proyectos"
-			class="touch-target mt-4 inline-flex items-center gap-2 rounded-lg bg-brand px-4 text-sm font-medium text-white"
-		>
-			Ir a Proyectos
-		</a>
-	</section>
+	<div class="flex h-full items-center justify-center p-6">
+		<section class="max-w-md rounded-2xl border border-border bg-surface p-7 text-center shadow-(--shadow-sm)">
+			<h1 class="font-display text-lg font-bold text-ink">Selecciona un proyecto</h1>
+			<p class="mt-1.5 text-sm text-ink-muted">
+				Elige un proyecto activo antes de abrir el mapa de relevamiento.
+			</p>
+			<a
+				href="/proyectos"
+				class="touch-target mt-4 inline-flex items-center gap-2 rounded-xl bg-brand px-5 text-sm font-semibold text-white"
+			>
+				Ir a Proyectos
+			</a>
+		</section>
+	</div>
 {:else}
-	<div class="space-y-4">
-		<header class="flex flex-wrap items-center justify-between gap-2">
-			<div>
-				<p class="text-xs font-semibold tracking-wide text-brand uppercase">
-					{session.activeProject.name}
-					{#if linkedSubmissionId}· Encuesta vinculada{/if}
-				</p>
-				<h1 class="text-xl font-semibold tracking-tight text-ink sm:text-2xl">
-					Mapa territorial y fotografías
-				</h1>
-			</div>
+	<div class="relative h-full w-full overflow-hidden bg-[#e9e6dc]">
+		<!-- Full-bleed MapLibre Canvas -->
+		<div
+			bind:this={mapContainer}
+			class="h-full w-full {viewMode === 'list' ? 'invisible' : ''}"
+			aria-label="Mapa territorial interactivo"
+		></div>
 
-			<div class="flex flex-wrap items-center gap-2">
-				<!-- Mobile Mapa / Lista toggle -->
-				<div class="flex rounded-lg border border-border bg-surface p-0.5 lg:hidden">
-					<button
-						type="button"
-						onclick={() => (mobileView = 'map')}
-						class="touch-target inline-flex items-center gap-1.5 rounded-md px-3 text-xs font-medium {mobileView === 'map'
-							? 'bg-brand text-white'
-							: 'text-ink-muted'}"
-					>
-						<MapIcon class="h-3.5 w-3.5" aria-hidden="true" />
-						<span>Mapa</span>
-					</button>
-					<button
-						type="button"
-						onclick={() => (mobileView = 'list')}
-						class="touch-target inline-flex items-center gap-1.5 rounded-md px-3 text-xs font-medium {mobileView === 'list'
-							? 'bg-brand text-white'
-							: 'text-ink-muted'}"
-					>
-						<List class="h-3.5 w-3.5" aria-hidden="true" />
-						<span>Lista ({features.length})</span>
-					</button>
-				</div>
-
-				{#if session.isAdmin}
-					<button
-						type="button"
-						onclick={() => {
-							desktopTab = 'categories';
-							mobileSheetOpen = 'categories';
-						}}
-						class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-subtle"
-					>
-						<SlidersHorizontal class="h-3.5 w-3.5" aria-hidden="true" />
-						<span>Categorías</span>
-					</button>
-				{/if}
-
-				{#if session.activeProject.config?.participation_mode !== 'survey_only'}
-					<button
-						type="button"
-						onclick={startNewCapture}
-						class="touch-target inline-flex items-center gap-1.5 rounded-lg bg-brand px-3.5 text-xs font-semibold text-white hover:bg-brand-hover"
-					>
-						<Plus class="h-4 w-4" aria-hidden="true" />
-						<span>Añadir punto</span>
-					</button>
-				{/if}
-			</div>
-		</header>
-
-		{#if errorMessage}
-			<div
-				role="alert"
-				class="flex items-start gap-2.5 rounded-lg border border-danger-border bg-danger-soft px-4 py-2.5 text-sm text-danger"
-			>
-				<AlertCircle class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-				<span>{errorMessage}</span>
-			</div>
-		{/if}
-
-		{#if successMessage}
-			<div
-				role="status"
-				aria-live="polite"
-				class="flex items-start gap-2.5 rounded-lg border border-brand-border bg-brand-soft px-4 py-2.5 text-sm text-brand"
-			>
-				<CheckCircle2 class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-				<span>{successMessage}</span>
-			</div>
-		{/if}
-
-		<!-- Category filter bar (neutral surface + color dot + text for WCAG AA contrast) -->
-		<div class="flex flex-wrap items-center gap-1.5">
-			<button
-				type="button"
-				onclick={() => {
-					filterCategoryId = '';
-					refreshFeatures();
-				}}
-				class="touch-target rounded-full border px-3 text-xs font-medium {filterCategoryId === ''
-					? 'border-brand bg-brand-soft text-brand'
-					: 'border-border bg-surface text-ink-muted'}"
-			>
-				Todas ({features.length})
-			</button>
-			{#each markerTypes as mt (mt.id)}
-				<button
-					type="button"
-					onclick={() => {
-						filterCategoryId = filterCategoryId === mt.id ? '' : mt.id;
-						refreshFeatures();
-					}}
-					class="touch-target inline-flex items-center gap-1.5 rounded-full border px-3 text-xs font-medium {filterCategoryId === mt.id
-						? 'border-brand bg-brand-soft text-brand'
-						: 'border-border bg-surface text-ink'}"
-				>
-					<span
-						class="h-2.5 w-2.5 shrink-0 rounded-full border border-black/20"
-						style="background-color: {mt.color}"
-						aria-hidden="true"
-					></span>
-					<span>{mt.label}</span>
-				</button>
-			{/each}
-		</div>
-
-		{#if truncated}
-			<div class="rounded-lg border border-accent bg-accent-soft px-3.5 py-2 text-xs text-accent">
-				Mostrando los primeros 500 puntos del área visible. Acerca el mapa o filtra por categoría para ver el resto.
-			</div>
-		{/if}
-
-		<!-- Split desktop / toggle mobile -->
-		<div class="grid gap-4 lg:grid-cols-12">
-			<!-- Map canvas -->
-			<div
-				class="relative min-h-[60dvh] overflow-hidden rounded-xl border border-border bg-surface-subtle lg:col-span-7 lg:min-h-[70dvh] {mobileView === 'list'
-					? 'hidden lg:block'
-					: ''}"
-			>
-				<div bind:this={mapContainer} class="h-full min-h-[60dvh] w-full lg:min-h-[70dvh]"></div>
-
-				{#if isCaptureMode}
-					<!-- Center reticle for accurate mobile/desktop manual or adjusted placement -->
-					<div
-						class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
-						aria-hidden="true"
-					>
-						<div class="flex h-10 w-10 items-center justify-center rounded-full border-2 border-brand bg-white/80 shadow">
-							<Crosshair class="h-5 w-5 text-brand" />
+		<!-- Accessible List Overlay when viewMode === 'list' -->
+		{#if viewMode === 'list'}
+			<div class="absolute inset-0 z-10 overflow-y-auto bg-canvas px-4 pt-36 pb-8 sm:px-6">
+				<div class="mx-auto max-w-4xl space-y-3">
+					{#if visibleFeatures.length === 0}
+						<div class="rounded-2xl border border-dashed border-border bg-surface p-8 text-center">
+							<p class="text-sm font-medium text-ink">No hay puntos visibles con estos filtros</p>
+							<p class="mt-1 text-xs text-ink-muted">
+								Prueba limpiando los filtros o vuelve al mapa para añadir un punto.
+							</p>
 						</div>
-					</div>
-
-					<div class="absolute bottom-3 left-3 z-10 flex flex-wrap gap-2">
-						<button
-							type="button"
-							onclick={confirmMapCenter}
-							class="touch-target rounded-lg bg-brand px-3.5 text-xs font-semibold text-white shadow-md hover:bg-brand-hover"
-						>
-							Confirmar ubicación del centro
-						</button>
-						<button
-							type="button"
-							disabled={gpsLoading}
-							onclick={requestGpsFix}
-							class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-semibold text-ink shadow-md"
-						>
-							<Crosshair class="h-3.5 w-3.5 text-brand" aria-hidden="true" />
-							<span>{gpsLoading ? 'Buscando GPS…' : 'Usar mi GPS'}</span>
-						</button>
-					</div>
-				{/if}
-			</div>
-
-			<!-- Mobile accessible list view -->
-			{#if mobileView === 'list'}
-				<div class="space-y-2.5 lg:hidden">
-					{#if features.length === 0}
-						<p class="rounded-xl border border-dashed border-border bg-surface p-6 text-center text-sm text-ink-muted">
-							No hay marcadores en esta vista.
-						</p>
 					{:else}
-						{#each features as feat (feat.id)}
-							<button
-								type="button"
-								onclick={() => openFeatureDetail(feat)}
-								class="w-full rounded-xl border border-border bg-surface p-4 text-left shadow-xs"
-							>
-								<div class="flex items-center justify-between gap-2">
-									<span class="inline-flex items-center gap-2 text-sm font-semibold text-ink">
+						<div class="grid gap-3 sm:grid-cols-2">
+							{#each visibleFeatures as feat (feat.id)}
+								<button
+									type="button"
+									onclick={() => openFeatureDetail(feat)}
+									class="rounded-2xl border border-border bg-surface p-4 text-left shadow-(--shadow-xs) transition hover:border-brand-border hover:shadow-(--shadow-sm)"
+								>
+									<div class="flex items-center justify-between gap-2">
+										<span class="inline-flex items-center gap-2 text-sm font-semibold text-ink">
+											<span
+												class="h-3 w-3 shrink-0 rounded-full border border-black/15"
+												style="background-color: {feat.properties.category_snapshot?.color ?? '#1F5C45'}"
+											></span>
+											<span>{feat.properties.category_snapshot?.label ?? 'Categoría'}</span>
+										</span>
 										<span
-											class="h-3 w-3 rounded-full border border-black/20"
-											style="background-color: {feat.properties.category_snapshot.color}"
-										></span>
-										{feat.properties.category_snapshot.label}
-									</span>
-									<span class="text-xs text-ink-muted">{feat.properties.submission_status}</span>
-								</div>
-								{#if feat.properties.comment}
-									<p class="mt-1 text-xs text-ink-muted">{feat.properties.comment}</p>
-								{/if}
-							</button>
-						{/each}
+											class="rounded-full border px-2.5 py-0.5 text-[11px] font-semibold {submissionBadgeClass(
+												feat.properties.submission_status
+											)}"
+										>
+											{submissionStatusLabel(feat.properties.submission_status)}
+										</span>
+									</div>
+									<p class="mt-2 line-clamp-2 text-xs leading-relaxed text-ink-muted">
+										{feat.properties.comment || 'Sin descripción registrada.'}
+									</p>
+									<div class="mt-3 flex items-center justify-between text-[11px] text-ink-subtle">
+										<span>{captureMethodLabel(feat.properties.capture_method)}</span>
+										<span class="tabular-nums">
+											{feat.properties.photos.length}
+											{feat.properties.photos.length === 1 ? 'foto' : 'fotos'} ·
+											{formatDateTime(feat.properties.updated_at)}
+										</span>
+									</div>
+								</button>
+							{/each}
+						</div>
 					{/if}
 				</div>
-			{/if}
+			</div>
+		{/if}
 
-			<!-- Desktop side panel (and mobile sheet fallback) -->
-			<aside
-				class="space-y-4 rounded-xl border border-border bg-surface p-4 lg:col-span-5 {mobileSheetOpen === 'none'
-					? 'hidden lg:block'
-					: 'fixed inset-x-0 bottom-14 z-40 max-h-[78dvh] overflow-y-auto shadow-2xl lg:static lg:max-h-none lg:shadow-none'}"
-			>
-				<div class="flex items-center justify-between gap-2 border-b border-border pb-2.5">
-					<div class="flex gap-1.5">
+		<!-- Floating Top HUD -->
+		<div class="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2.5 sm:inset-x-4 sm:top-4">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<!-- Search + live count -->
+				<search
+					class="pointer-events-auto flex h-11 w-full items-center gap-2 rounded-xl border border-border bg-surface/92 px-3 shadow-(--shadow-sm) backdrop-blur-md sm:w-80"
+				>
+					<Search class="h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
+					<label for="map-search-input" class="visually-hidden">Buscar puntos en el mapa</label>
+					<input
+						id="map-search-input"
+						type="search"
+						bind:value={searchQuery}
+						placeholder="Buscar por comentario o categoría…"
+						class="min-w-0 flex-1 border-0 bg-transparent text-sm text-ink placeholder:text-ink-subtle focus:outline-none"
+					/>
+					<span
+						class="tabular-nums shrink-0 rounded-full bg-brand-soft px-2.5 py-0.5 text-[11px] font-semibold text-brand"
+					>
+						{visibleFeatures.length}
+					</span>
+				</search>
+
+				<!-- Right action pills -->
+				<div class="pointer-events-auto flex flex-wrap items-center gap-2">
+					<div
+						role="group"
+						aria-label="Modo de visualización"
+						class="inline-flex rounded-xl border border-border bg-surface/92 p-0.5 shadow-(--shadow-sm) backdrop-blur-md"
+					>
 						<button
 							type="button"
-							onclick={() => {
-								desktopTab = 'list';
-								selectedFeature = null;
-							}}
-							class="touch-target rounded-md px-3 text-xs font-semibold {desktopTab === 'list' && !selectedFeature
-								? 'bg-brand-soft text-brand'
-								: 'text-ink-muted'}"
+							onclick={() => (viewMode = 'map')}
+							class="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition {viewMode === 'map'
+								? 'bg-brand text-white'
+								: 'text-ink-muted hover:text-ink'}"
 						>
-							Puntos ({features.length})
+							<MapIcon class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>Mapa</span>
 						</button>
+						<button
+							type="button"
+							onclick={() => (viewMode = 'list')}
+							class="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition {viewMode === 'list'
+								? 'bg-brand text-white'
+								: 'text-ink-muted hover:text-ink'}"
+						>
+							<List class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>Lista</span>
+						</button>
+					</div>
+
+					{#if session.isAdmin}
+						<button
+							type="button"
+							onclick={() => (categoriesModalOpen = true)}
+							class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-border bg-surface/92 px-3 text-xs font-semibold text-ink shadow-(--shadow-sm) backdrop-blur-md transition hover:bg-surface"
+						>
+							<SlidersHorizontal class="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+							<span class="hidden sm:inline">Categorías</span>
+						</button>
+					{/if}
+
+					{#if session.activeProject.config?.participation_mode !== 'survey_only'}
 						<button
 							type="button"
 							onclick={startNewCapture}
-							class="touch-target rounded-md px-3 text-xs font-semibold {desktopTab === 'capture'
-								? 'bg-brand-soft text-brand'
-								: 'text-ink-muted'}"
+							class="inline-flex h-10 items-center gap-1.5 rounded-xl bg-brand px-3.5 text-xs font-semibold text-white shadow-(--shadow-sm) transition hover:bg-brand-hover"
 						>
-							Capturar
+							<Plus class="h-4 w-4" aria-hidden="true" />
+							<span>Nuevo punto</span>
 						</button>
-						{#if session.isAdmin}
-							<button
-								type="button"
-								onclick={() => {
-									desktopTab = 'categories';
-									selectedFeature = null;
-								}}
-								class="touch-target rounded-md px-3 text-xs font-semibold {desktopTab === 'categories'
-									? 'bg-brand-soft text-brand'
-									: 'text-ink-muted'}"
-							>
-								Categorías
-							</button>
-						{/if}
-					</div>
+					{/if}
+				</div>
+			</div>
 
+			<!-- Category & Status Filter Strip -->
+			<div class="pointer-events-auto flex items-center gap-1.5 overflow-x-auto pb-1">
+				<button
+					type="button"
+					onclick={() => {
+						filterCategoryId = '';
+						refreshFeatures();
+					}}
+					class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium shadow-(--shadow-xs) backdrop-blur-md transition {filterCategoryId === ''
+						? 'border-ink bg-ink text-white'
+						: 'border-border bg-surface/90 text-ink hover:bg-surface'}"
+				>
+					<span>Todas</span>
+					<span class="tabular-nums opacity-75">{features.length}</span>
+				</button>
+
+				{#each markerTypes as mt (mt.id)}
+					{@const count = categoryCounts.get(mt.id) ?? 0}
 					<button
 						type="button"
-						onclick={() => (mobileSheetOpen = 'none')}
-						aria-label="Cerrar panel"
-						class="touch-target inline-flex items-center justify-center rounded-lg text-ink-muted lg:hidden"
+						onclick={() => {
+							filterCategoryId = filterCategoryId === mt.id ? '' : mt.id;
+							refreshFeatures();
+						}}
+						class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium shadow-(--shadow-xs) backdrop-blur-md transition {filterCategoryId === mt.id
+							? 'border-ink bg-ink text-white'
+							: 'border-border bg-surface/90 text-ink hover:bg-surface'}"
+					>
+						<span
+							class="h-2.5 w-2.5 shrink-0 rounded-full border border-black/20"
+							style="background-color: {mt.color}"
+							aria-hidden="true"
+						></span>
+						<span>{mt.label}</span>
+						{#if count > 0}
+							<span class="tabular-nums opacity-70">{count}</span>
+						{/if}
+					</button>
+				{/each}
+
+				<label for="status-filter" class="visually-hidden">Filtrar por estado</label>
+				<select
+					id="status-filter"
+					bind:value={filterStatus}
+					onchange={() => refreshFeatures()}
+					class="h-8 shrink-0 rounded-full border border-border bg-surface/90 px-3 text-xs font-medium text-ink shadow-(--shadow-xs) backdrop-blur-md"
+				>
+					<option value="">Todos los estados</option>
+					<option value="finalized">Finalizados</option>
+					<option value="reviewed">Revisados</option>
+					<option value="draft">Borradores</option>
+				</select>
+			</div>
+
+			<!-- Inline Feedback Toasts -->
+			{#if errorMessage}
+				<div
+					role="alert"
+					class="pointer-events-auto flex max-w-md items-center justify-between gap-2 rounded-xl border border-danger-border bg-danger-soft/95 px-3.5 py-2.5 text-xs font-medium text-danger shadow-(--shadow-sm) backdrop-blur-md"
+				>
+					<span class="flex items-center gap-2">
+						<AlertCircle class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span>{errorMessage}</span>
+					</span>
+					<button type="button" onclick={() => (errorMessage = '')} aria-label="Descartar aviso">
+						<X class="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
+				</div>
+			{/if}
+
+			{#if successMessage}
+				<div
+					role="status"
+					aria-live="polite"
+					class="pointer-events-auto flex max-w-md items-center justify-between gap-2 rounded-xl border border-brand-border bg-brand-soft/95 px-3.5 py-2.5 text-xs font-medium text-brand shadow-(--shadow-sm) backdrop-blur-md"
+				>
+					<span class="flex items-center gap-2">
+						<CheckCircle2 class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span>{successMessage}</span>
+					</span>
+					<button type="button" onclick={() => (successMessage = '')} aria-label="Descartar aviso">
+						<X class="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
+				</div>
+			{/if}
+
+			{#if truncated}
+				<div
+					class="pointer-events-auto max-w-md rounded-xl border border-[#e7c9ae] bg-accent-soft/95 px-3.5 py-2 text-xs text-accent shadow-(--shadow-xs)"
+				>
+					Mostrando los primeros 500 puntos del área visible. Acerca el mapa para ver el resto.
+				</div>
+			{/if}
+		</div>
+
+		<!-- Pin Placement Reticle & Floating Dock -->
+		{#if placingPin && viewMode === 'map'}
+			<div
+				class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
+				aria-hidden="true"
+			>
+				<div class="-translate-y-4 flex flex-col items-center">
+					<div
+						class="flex h-9 w-9 items-center justify-center rounded-full border-[3px] border-white bg-brand text-white shadow-lg"
+					>
+						<MapPin class="h-4 w-4" />
+					</div>
+					<div class="mt-1 h-1.5 w-3.5 rounded-full bg-ink/30 blur-[1px]"></div>
+				</div>
+			</div>
+
+			<div
+				class="absolute bottom-20 left-1/2 z-20 flex w-[min(94vw,520px)] -translate-x-1/2 flex-wrap items-center justify-between gap-2 rounded-2xl bg-ink/92 px-4 py-2.5 text-white shadow-(--shadow-float) backdrop-blur-md sm:bottom-6"
+			>
+				<span class="text-xs font-medium text-white/90">
+					Mueve el mapa para ubicar el punto
+				</span>
+				<div class="flex items-center gap-1.5">
+					<button
+						type="button"
+						disabled={gpsLoading}
+						onclick={() => requestGpsFix(true)}
+						class="inline-flex h-9 items-center gap-1.5 rounded-xl bg-white/12 px-3 text-xs font-semibold text-white transition hover:bg-white/20 disabled:opacity-60"
+					>
+						<Crosshair class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>{gpsLoading ? 'GPS…' : 'Mi GPS'}</span>
+					</button>
+					<button
+						type="button"
+						onclick={confirmPinPlacement}
+						class="inline-flex h-9 items-center rounded-xl bg-brand px-3.5 text-xs font-semibold text-white transition hover:bg-brand-hover"
+					>
+						Confirmar ubicación
+					</button>
+					<button
+						type="button"
+						onclick={cancelPinPlacement}
+						aria-label="Cancelar"
+						class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white/80 hover:bg-white/20"
 					>
 						<X class="h-4 w-4" aria-hidden="true" />
 					</button>
 				</div>
+			</div>
+		{/if}
 
-				{#if desktopTab === 'categories' && session.isAdmin}
-					<div class="space-y-4">
+		<!-- Bottom-Left Basemap Switcher & Coordinates -->
+		{#if viewMode === 'map'}
+			<div class="pointer-events-none absolute bottom-10 left-3 z-20 flex flex-col items-start gap-2 sm:bottom-11 sm:left-4">
+				<div
+					role="group"
+					aria-label="Estilo de mapa base"
+					class="pointer-events-auto inline-flex rounded-xl border border-border bg-surface/92 p-0.5 shadow-(--shadow-sm) backdrop-blur-md"
+				>
+					{#each Object.values(BASEMAPS) as bm (bm.id)}
 						<button
 							type="button"
-							disabled={busy}
-							onclick={seedDefaultCategories}
-							class="touch-target inline-flex w-full items-center justify-center gap-2 rounded-lg bg-brand px-4 text-xs font-semibold text-white hover:bg-brand-hover"
+							onclick={() => setBasemap(bm.id)}
+							class="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition {activeBasemap === bm.id
+								? 'bg-brand-soft text-brand'
+								: 'text-ink-muted hover:text-ink'}"
 						>
-							<Sparkles class="h-4 w-4" aria-hidden="true" />
-							<span>Cargar 10 categorías Villa Cándida</span>
+							{bm.label}
 						</button>
+					{/each}
+				</div>
 
-						<form onsubmit={handleCreateCategory} class="space-y-2.5 rounded-lg border border-border bg-canvas p-3">
-							<p class="text-xs font-semibold text-ink">Nueva categoría</p>
-							<div class="flex gap-2">
-								<input
-									type="text"
-									bind:value={newCatLabel}
-									placeholder="Nombre (ej. Bebedero)"
-									required
-									class="touch-target flex-1 rounded-lg border border-border bg-surface px-3 text-sm"
-								/>
-								<input
-									type="color"
-									bind:value={newCatColor}
-									aria-label="Color"
-									class="touch-target w-12 rounded-lg border border-border bg-surface p-1"
-								/>
-							</div>
-							<div class="flex flex-wrap gap-3 text-xs text-ink">
-								<label class="flex items-center gap-1.5">
-									<input type="checkbox" bind:checked={newCatReqPhoto} />
-									<span>Exigir foto</span>
-								</label>
-								<label class="flex items-center gap-1.5">
-									<input type="checkbox" bind:checked={newCatReqComment} />
-									<span>Exigir comentario</span>
-								</label>
-							</div>
-							<button
-								type="submit"
-								disabled={busy}
-								class="touch-target w-full rounded-lg border border-brand bg-brand-soft text-xs font-semibold text-brand"
-							>
-								Crear categoría
-							</button>
-						</form>
+				<div
+					class="tabular-nums hidden rounded-lg border border-border bg-surface/85 px-2.5 py-1 text-[11px] font-medium text-ink-muted backdrop-blur-sm sm:block"
+				>
+					Encarnación · {viewCenterLat.toFixed(4)}, {viewCenterLon.toFixed(4)}
+				</div>
+			</div>
 
-						<ul class="divide-y divide-border rounded-lg border border-border">
-							{#each markerTypes as mt (mt.id)}
-								<li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-									<div class="flex items-center gap-2">
-										<span
-											class="h-3 w-3 rounded-full border border-black/20"
-											style="background-color: {mt.color}"
-										></span>
-										<span class="font-medium text-ink">
-											{mt.label}
-											{#if !mt.active}<span class="text-danger">(inactiva)</span>{/if}
-										</span>
-										<span class="text-ink-muted">({mt.feature_count})</span>
-									</div>
-									{#if confirmDeleteCatId === mt.id}
-										<div class="flex gap-1">
-											<button
-												type="button"
-												onclick={() => handleDeleteCategory(mt.id)}
-												class="rounded bg-danger px-2 py-1 text-white"
-											>
-												Confirmar
-											</button>
-											<button
-												type="button"
-												onclick={() => (confirmDeleteCatId = null)}
-												class="rounded border border-border px-2 py-1"
-											>
-												No
-											</button>
-										</div>
-									{:else}
-										<button
-											type="button"
-											onclick={() => (confirmDeleteCatId = mt.id)}
-											aria-label="Eliminar o desactivar categoría"
-											class="rounded p-1.5 text-danger hover:bg-danger-soft"
-										>
-											<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-										</button>
-									{/if}
-								</li>
-							{/each}
-						</ul>
+			<!-- Bottom-Right Navigation Controls -->
+			{#if desktopPanel === 'none'}
+				<div class="pointer-events-auto absolute right-3 bottom-10 z-20 flex flex-col gap-2 sm:right-4 sm:bottom-11">
+					<div class="flex flex-col overflow-hidden rounded-xl border border-border bg-surface/92 shadow-(--shadow-sm) backdrop-blur-md">
+						<button
+							type="button"
+							onclick={() => mapInstance?.zoomIn()}
+							aria-label="Acercar mapa"
+							class="flex h-10 w-10 items-center justify-center text-ink transition hover:bg-surface-subtle"
+						>
+							<Plus class="h-4 w-4" aria-hidden="true" />
+						</button>
+						<div class="h-px bg-border"></div>
+						<button
+							type="button"
+							onclick={() => mapInstance?.zoomOut()}
+							aria-label="Alejar mapa"
+							class="flex h-10 w-10 items-center justify-center text-ink transition hover:bg-surface-subtle"
+						>
+							<Minus class="h-4 w-4" aria-hidden="true" />
+						</button>
 					</div>
-				{:else if selectedFeature && desktopTab !== 'capture'}
-					<!-- Detalle de punto seleccionado -->
-					{@const props = selectedFeature.properties}
-					<div class="space-y-3">
-						<div class="flex items-center justify-between gap-2">
-							<span class="inline-flex items-center gap-2 text-base font-semibold text-ink">
+
+					<div class="flex flex-col overflow-hidden rounded-xl border border-border bg-surface/92 shadow-(--shadow-sm) backdrop-blur-md">
+						<button
+							type="button"
+							onclick={() => requestGpsFix(placingPin)}
+							aria-label="Ir a mi ubicación GPS"
+							title="Mi ubicación GPS"
+							class="flex h-10 w-10 items-center justify-center text-ink transition hover:bg-surface-subtle"
+						>
+							<Crosshair class="h-4 w-4 text-brand" aria-hidden="true" />
+						</button>
+						<div class="h-px bg-border"></div>
+						<button
+							type="button"
+							onclick={centerOnProject}
+							aria-label="Centrar en Encarnación"
+							title="Centrar en proyecto"
+							class="flex h-10 w-10 items-center justify-center text-ink transition hover:bg-surface-subtle"
+						>
+							<LocateFixed class="h-4 w-4" aria-hidden="true" />
+						</button>
+					</div>
+				</div>
+			{/if}
+		{/if}
+
+		<!-- Desktop Floating Slide-over Drawer (Inspector or Capture) -->
+		{#if desktopPanel !== 'none' && viewMode === 'map'}
+			<aside
+				aria-label={desktopPanel === 'capture' ? 'Nuevo punto' : 'Detalle del punto'}
+				class="absolute top-[112px] right-4 bottom-11 z-20 hidden w-[360px] flex-col overflow-hidden rounded-2xl border border-border bg-surface/96 shadow-(--shadow-float) backdrop-blur-md lg:flex"
+			>
+				{#if desktopPanel === 'capture'}
+					<div class="flex items-center justify-between border-b border-border px-4 py-3.5">
+						<h2 class="font-display text-base font-bold text-ink">Registrar punto</h2>
+						<button
+							type="button"
+							onclick={() => (desktopPanel = 'none')}
+							aria-label="Cerrar panel"
+							class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted hover:bg-surface-subtle"
+						>
+							<X class="h-4 w-4" aria-hidden="true" />
+						</button>
+					</div>
+					<div class="flex-1 overflow-y-auto p-4">
+						{@render captureFormContent()}
+					</div>
+				{:else if desktopPanel === 'detail' && selectedFeature}
+					<div class="flex items-start justify-between gap-2 border-b border-border px-4 py-3.5">
+						<div class="min-w-0">
+							<div class="flex items-center gap-2">
 								<span
-									class="h-3.5 w-3.5 rounded-full border border-black/20"
-									style="background-color: {props.category_snapshot.color}"
+									class="h-3 w-3 shrink-0 rounded-full border border-black/15"
+									style="background-color: {selectedFeature.properties.category_snapshot?.color ?? '#1F5C45'}"
 								></span>
-								{props.category_snapshot.label}
-							</span>
-							<span class="rounded-full border border-border bg-canvas px-2.5 py-0.5 text-xs">
-								{props.submission_status}
-							</span>
+								<span
+									class="rounded-full border px-2 py-0.5 text-[11px] font-semibold {submissionBadgeClass(
+										selectedFeature.properties.submission_status
+									)}"
+								>
+									{submissionStatusLabel(selectedFeature.properties.submission_status)}
+								</span>
+							</div>
+							<h2 class="font-display mt-1.5 truncate text-base font-bold text-ink">
+								{selectedFeature.properties.category_snapshot?.label ?? 'Punto'}
+							</h2>
 						</div>
-
-						<p class="text-xs text-ink-muted">
-							Método: <strong>{props.capture_method}</strong>
-							{#if props.accuracy_m !== null}· ±{props.accuracy_m} m{/if}
-							· Facilitador: {props.facilitator_name} · {formatDate(props.updated_at)}
-						</p>
-						<p class="font-mono text-xs text-ink-muted">
-							{selectedFeature.geometry.coordinates[1].toFixed(6)},
-							{selectedFeature.geometry.coordinates[0].toFixed(6)}
-						</p>
-
-						{#if props.comment}
-							<p class="rounded-lg border border-border bg-canvas p-3 text-sm text-ink">
-								{props.comment}
-							</p>
-						{/if}
-
-						{#if activeFeaturePhotos.length > 0}
-							<div class="grid grid-cols-3 gap-2">
-								{#each activeFeaturePhotos as ph (ph.id)}
-									<div class="group relative aspect-square overflow-hidden rounded-lg border border-border bg-canvas">
-										<a href={ph.url} target="_blank" rel="noopener noreferrer">
-											<img
-												src={ph.thumb_url}
-												alt="Evidencia del punto"
-												loading="lazy"
-												class="h-full w-full object-cover"
-											/>
-										</a>
-										{#if props.submission_status === 'draft' || session.isAdmin}
-											<button
-												type="button"
-												onclick={() => handleDeletePhoto(ph.id)}
-												aria-label="Eliminar foto"
-												class="absolute top-1 right-1 rounded-md bg-black/70 p-1 text-white"
-											>
-												<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-											</button>
-										{/if}
-									</div>
-								{/each}
-							</div>
-						{/if}
-
-						{#if props.submission_status === 'draft'}
-							<div class="flex flex-wrap gap-2 border-t border-border pt-3">
-								<button
-									type="button"
-									onclick={() => (desktopTab = 'capture')}
-									class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-xs font-semibold text-ink"
-								>
-									<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
-									<span>Editar / Fotos</span>
-								</button>
-								<button
-									type="button"
-									disabled={busy}
-									onclick={finalizeMapSubmission}
-									class="touch-target inline-flex items-center gap-1.5 rounded-lg bg-brand px-3.5 text-xs font-semibold text-white"
-								>
-									<CheckCircle2 class="h-3.5 w-3.5" aria-hidden="true" />
-									<span>Finalizar relevamiento</span>
-								</button>
-								{#if confirmDeleteFeature}
-									<button
-										type="button"
-										onclick={handleDeleteFeature}
-										class="touch-target rounded-lg bg-danger px-3 text-xs font-semibold text-white"
-									>
-										Confirmar borrado
-									</button>
-								{:else}
-									<button
-										type="button"
-										onclick={() => (confirmDeleteFeature = true)}
-										class="touch-target rounded-lg border border-danger-border bg-danger-soft px-3 text-xs font-medium text-danger"
-									>
-										Eliminar
-									</button>
-								{/if}
-							</div>
-						{:else if session.isAdmin}
-							<form onsubmit={handleAdminEditFeature} class="space-y-2.5 border-t border-border pt-3">
-								<p class="text-xs font-semibold text-brand uppercase">Corrección administrativa</p>
-								<textarea
-									rows="2"
-									bind:value={captureComment}
-									placeholder="Comentario"
-									class="w-full rounded-lg border border-border bg-canvas p-2.5 text-sm"
-								></textarea>
-								<input
-									type="text"
-									bind:value={adminFeatureReason}
-									required
-									minlength="5"
-									placeholder="Motivo obligatorio (mín. 5 caracteres)"
-									class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
-								/>
-								<button
-									type="submit"
-									disabled={busy}
-									class="touch-target w-full rounded-lg bg-brand text-xs font-semibold text-white"
-								>
-									Guardar corrección auditada
-								</button>
-							</form>
-						{/if}
+						<button
+							type="button"
+							onclick={closeInspector}
+							aria-label="Cerrar detalle"
+							class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-muted hover:bg-surface-subtle"
+						>
+							<X class="h-4 w-4" aria-hidden="true" />
+						</button>
 					</div>
-				{:else if desktopTab === 'capture' || mobileSheetOpen === 'capture'}
-					<!-- Formulario de captura / edición -->
-					<form onsubmit={saveCapturedFeature} class="space-y-3.5">
-						<div class="rounded-lg border border-border bg-canvas p-3 text-xs text-ink-muted">
-							<p class="font-medium text-ink">
-								Coordenadas: {captureLat.toFixed(6)}, {captureLon.toFixed(6)}
-							</p>
-							<p class="mt-0.5">
-								Origen: <strong>{captureMethod}</strong>
-								{#if captureAccuracy !== null}· precisión ±{captureAccuracy} m{/if}
-							</p>
-						</div>
+					<div class="flex-1 overflow-y-auto p-4">
+						{@render detailContent()}
+					</div>
+				{/if}
+			</aside>
+		{/if}
+	</div>
 
-						{#if activeCategories.length === 0}
-							<p class="rounded-lg border border-dashed border-border p-3 text-xs text-ink-muted">
-								No hay categorías activas. Un administrador debe crearlas o cargar las 10 categorías base.
-							</p>
-						{:else}
-							<div>
-								<p class="mb-1.5 text-xs font-semibold text-ink">Categoría</p>
-								<div class="grid grid-cols-2 gap-1.5">
-									{#each activeCategories as mt (mt.id)}
-										<button
-											type="button"
-											onclick={() => (captureMarkerTypeId = mt.id)}
-											class="touch-target flex items-center gap-2 rounded-lg border px-2.5 text-left text-xs font-medium {captureMarkerTypeId === mt.id
-												? 'border-brand bg-brand-soft text-brand'
-												: 'border-border bg-canvas text-ink'}"
-										>
-											<span
-												class="h-3 w-3 shrink-0 rounded-full border border-black/20"
-												style="background-color: {mt.color}"
-											></span>
-											<span class="truncate">{mt.label}</span>
-										</button>
-									{/each}
+	<!-- Mobile Sheet (<dialog>) for Capture or Detail -->
+	<ModalDialog
+		open={mobileSheet !== 'none'}
+		variant="sheet"
+		title={mobileSheet === 'capture'
+			? 'Registrar punto'
+			: (selectedFeature?.properties.category_snapshot?.label ?? 'Detalle del punto')}
+		onclose={() => {
+			mobileSheet = 'none';
+		}}
+	>
+		{#if mobileSheet === 'capture'}
+			{@render captureFormContent()}
+		{:else if mobileSheet === 'detail' && selectedFeature}
+			{@render detailContent()}
+		{/if}
+	</ModalDialog>
+
+	<!-- Categories Management Modal (<dialog>, Admin only) -->
+	{#if session.isAdmin}
+		<ModalDialog
+			bind:open={categoriesModalOpen}
+			title="Categorías del mapa"
+			subtitle="Configura los tipos de marcadores disponibles para este proyecto."
+			size="md"
+		>
+			<div class="space-y-5">
+				<div class="flex items-center justify-between gap-2">
+					<span class="text-xs font-medium text-ink-muted">
+						{markerTypes.length} {markerTypes.length === 1 ? 'categoría' : 'categorías'}
+					</span>
+					<button
+						type="button"
+						disabled={busy}
+						onclick={seedDefaultCategories}
+						class="inline-flex h-9 items-center gap-1.5 rounded-xl border border-brand-border bg-brand-soft px-3 text-xs font-semibold text-brand transition hover:bg-brand-soft/80 disabled:opacity-60"
+					>
+						<Sparkles class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>Cargar base Villa Cándida</span>
+					</button>
+				</div>
+
+				<form onsubmit={handleCreateCategory} class="space-y-3 rounded-xl border border-border bg-canvas p-3.5">
+					<p class="text-xs font-semibold text-ink">Nueva categoría</p>
+					<div class="grid grid-cols-[1fr_auto] gap-2">
+						<div>
+							<label for="cat-label-input" class="visually-hidden">Nombre de categoría</label>
+							<input
+								id="cat-label-input"
+								type="text"
+								bind:value={newCatLabel}
+								placeholder="Ej. Arbolado y sombra"
+								required
+								class="touch-target w-full rounded-xl border border-border bg-surface px-3 text-sm text-ink"
+							/>
+						</div>
+						<div>
+							<label for="cat-color-input" class="visually-hidden">Color</label>
+							<input
+								id="cat-color-input"
+								type="color"
+								bind:value={newCatColor}
+								class="h-11 w-12 cursor-pointer rounded-xl border border-border bg-surface p-1"
+							/>
+						</div>
+					</div>
+					<div class="flex flex-wrap items-center gap-4 text-xs text-ink-muted">
+						<label class="inline-flex items-center gap-1.5">
+							<input type="checkbox" bind:checked={newCatReqPhoto} class="accent-brand" />
+							<span>Foto obligatoria</span>
+						</label>
+						<label class="inline-flex items-center gap-1.5">
+							<input type="checkbox" bind:checked={newCatReqComment} class="accent-brand" />
+							<span>Comentario obligatorio</span>
+						</label>
+					</div>
+					<button
+						type="submit"
+						disabled={busy}
+						class="touch-target w-full rounded-xl bg-brand px-4 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
+					>
+						Agregar categoría
+					</button>
+				</form>
+
+				<ul class="divide-y divide-border rounded-xl border border-border bg-surface">
+					{#each markerTypes as mt (mt.id)}
+						<li class="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+							<div class="flex min-w-0 items-center gap-2.5">
+								<span
+									class="h-3.5 w-3.5 shrink-0 rounded-full border border-black/15"
+									style="background-color: {mt.color}"
+								></span>
+								<div class="min-w-0">
+									<p class="truncate font-semibold text-ink">
+										{mt.label} {!mt.active ? '(inactiva)' : ''}
+									</p>
+									<p class="tabular-nums text-[11px] text-ink-subtle">
+										{mt.feature_count} {mt.feature_count === 1 ? 'punto' : 'puntos'}
+									</p>
 								</div>
 							</div>
 
-							<div>
-								<label for="feat-comment" class="mb-1 block text-xs font-semibold text-ink">
-									Comentario
-								</label>
-								<textarea
-									id="feat-comment"
-									rows="2"
-									bind:value={captureComment}
-									maxlength="1000"
-									placeholder="Descripción o propuesta en este punto…"
-									class="w-full rounded-lg border border-border bg-canvas p-2.5 text-sm"
-								></textarea>
-							</div>
-
-							<div>
-								<label class="touch-target flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-brand bg-brand-soft/40 px-3 text-xs font-semibold text-brand">
-									<Camera class="h-4 w-4" aria-hidden="true" />
-									<span>Adjuntar fotografías ({activeFeaturePhotos.length + pendingPhotos.length})</span>
-									<input
-										type="file"
-										accept="image/jpeg,image/png,image/webp"
-										multiple
-										onchange={handlePhotoSelect}
-										class="sr-only"
-									/>
-								</label>
-								{#if pendingPhotos.length > 0}
-									<p class="mt-1 text-xs text-ink-muted">
-										{pendingPhotos.length} foto(s) lista(s) para subir al guardar.
-									</p>
-								{/if}
-							</div>
-
-							<button
-								type="submit"
-								disabled={busy || !captureMarkerTypeId}
-								class="touch-target w-full rounded-lg bg-brand text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
-							>
-								{busy ? 'Guardando…' : 'Guardar punto'}
-							</button>
-						{/if}
-					</form>
-				{:else}
-					<!-- Lista lateral escritorio -->
-					{#if loading}
-						<p class="text-sm text-ink-muted">Cargando puntos…</p>
-					{:else if features.length === 0}
-						<p class="rounded-lg border border-dashed border-border p-4 text-center text-xs text-ink-muted">
-							No hay puntos registrados en el área visible.
-						</p>
-					{:else}
-						<div class="max-h-[55dvh] space-y-2 overflow-y-auto pr-1">
-							{#each features as feat (feat.id)}
+							{#if confirmDeleteCatId === mt.id}
+								<div class="flex items-center gap-1">
+									<button
+										type="button"
+										onclick={() => handleDeleteCategory(mt.id)}
+										class="rounded-lg bg-danger px-2.5 py-1 text-[11px] font-semibold text-white"
+									>
+										Confirmar
+									</button>
+									<button
+										type="button"
+										onclick={() => (confirmDeleteCatId = null)}
+										class="rounded-lg border border-border px-2 py-1 text-[11px] text-ink-muted"
+									>
+										Cancelar
+									</button>
+								</div>
+							{:else}
 								<button
 									type="button"
-									onclick={() => openFeatureDetail(feat)}
-									class="w-full rounded-lg border border-border bg-canvas p-3 text-left transition hover:border-brand"
+									onclick={() => (confirmDeleteCatId = mt.id)}
+									aria-label="Eliminar o desactivar {mt.label}"
+									class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted hover:bg-danger-soft hover:text-danger"
 								>
-									<div class="flex items-center justify-between gap-2">
-										<span class="inline-flex items-center gap-2 text-xs font-semibold text-ink">
-											<MapPin class="h-3.5 w-3.5 text-brand" aria-hidden="true" />
-											{feat.properties.category_snapshot.label}
-										</span>
-										<span class="text-[11px] text-ink-muted">
-											{feat.properties.photos.length} foto(s)
-										</span>
-									</div>
-									{#if feat.properties.comment}
-										<p class="mt-1 truncate text-xs text-ink-muted">{feat.properties.comment}</p>
-									{/if}
+									<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
 								</button>
-							{/each}
-						</div>
-					{/if}
-				{/if}
-			</aside>
-		</div>
-	</div>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			</div>
+		</ModalDialog>
+	{/if}
+
+	<!-- Native Photo Lightbox (<dialog>) -->
+	<ModalDialog
+		open={lightboxPhoto !== null}
+		title={lightboxPhoto?.label ?? 'Fotografía'}
+		size="xl"
+		onclose={() => (lightboxPhoto = null)}
+	>
+		{#if lightboxPhoto}
+			<img
+				src={lightboxPhoto.url}
+				alt={lightboxPhoto.label}
+				class="mx-auto max-h-[75dvh] w-auto rounded-xl object-contain"
+			/>
+		{/if}
+	</ModalDialog>
 {/if}
+
+{#snippet captureFormContent()}
+	<form onsubmit={saveCapturedFeature} class="space-y-4">
+		<div class="rounded-xl border border-border bg-canvas px-3 py-2.5 text-xs">
+			<div class="flex items-center justify-between gap-2">
+				<span class="font-semibold text-ink">{captureMethodLabel(captureMethod)}</span>
+				{#if captureAccuracy !== null}
+					<span class="tabular-nums text-ink-subtle">±{captureAccuracy} m</span>
+				{/if}
+			</div>
+			<p class="tabular-nums mt-1 text-[11px] text-ink-muted">
+				Lat {captureLat.toFixed(5)}, Lon {captureLon.toFixed(5)}
+			</p>
+		</div>
+
+		<div>
+			<label for="capture-cat" class="mb-1.5 block text-xs font-semibold text-ink">
+				Categoría
+			</label>
+			<select
+				id="capture-cat"
+				bind:value={captureMarkerTypeId}
+				required
+				class="touch-target w-full rounded-xl border border-border bg-canvas px-3 text-sm text-ink focus:border-brand focus:bg-surface"
+			>
+				{#each activeCategories as cat (cat.id)}
+					<option value={cat.id}>{cat.label}</option>
+				{/each}
+			</select>
+		</div>
+
+		<div>
+			<label for="capture-comment" class="mb-1.5 block text-xs font-semibold text-ink">
+				Observación / propuesta
+			</label>
+			<textarea
+				id="capture-comment"
+				rows="3"
+				bind:value={captureComment}
+				placeholder="Describe qué ocurre en este punto o qué mejora se propone…"
+				class="w-full rounded-xl border border-border bg-canvas p-3 text-sm text-ink focus:border-brand focus:bg-surface"
+			></textarea>
+		</div>
+
+		<div>
+			<label for="capture-photos" class="mb-1.5 block text-xs font-semibold text-ink">
+				Fotografías de respaldo
+			</label>
+			<label
+				for="capture-photos"
+				class="touch-target flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-border-strong bg-canvas px-3 py-2.5 text-xs font-semibold text-ink transition hover:border-brand hover:bg-brand-soft/40"
+			>
+				<Camera class="h-4 w-4 text-brand" aria-hidden="true" />
+				<span>Adjuntar fotografías</span>
+			</label>
+			<input
+				id="capture-photos"
+				type="file"
+				accept="image/jpeg,image/png,image/webp"
+				capture="environment"
+				multiple
+				onchange={handlePhotoSelect}
+				class="visually-hidden"
+			/>
+			{#if pendingPhotos.length > 0}
+				<p class="mt-1.5 text-xs font-medium text-brand">
+					{pendingPhotos.length} {pendingPhotos.length === 1 ? 'foto lista' : 'fotos listas'} para subir al guardar
+				</p>
+			{/if}
+		</div>
+
+		<div class="flex gap-2 pt-1">
+			<button
+				type="submit"
+				disabled={busy || activeCategories.length === 0}
+				class="touch-target flex-1 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-hover disabled:opacity-60"
+			>
+				{busy ? 'Guardando…' : 'Guardar punto'}
+			</button>
+			<button
+				type="button"
+				onclick={() => {
+					desktopPanel = 'none';
+					mobileSheet = 'none';
+					placingPin = true;
+				}}
+				class="touch-target rounded-xl border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-subtle"
+			>
+				Mover pin
+			</button>
+		</div>
+	</form>
+{/snippet}
+
+{#snippet detailContent()}
+	{#if selectedFeature}
+		<div class="space-y-4">
+			<p class="text-sm leading-relaxed text-ink">
+				{selectedFeature.properties.comment || 'Sin comentario registrado.'}
+			</p>
+
+			<div class="grid grid-cols-2 gap-2">
+				<div class="rounded-xl border border-border bg-canvas p-2.5">
+					<p class="text-[10px] font-semibold tracking-wider text-ink-subtle uppercase">Captura</p>
+					<p class="mt-0.5 text-xs font-semibold text-ink">
+						{captureMethodLabel(selectedFeature.properties.capture_method)}
+						{#if selectedFeature.properties.accuracy_m !== null}
+							(±{Math.round(selectedFeature.properties.accuracy_m)} m)
+						{/if}
+					</p>
+				</div>
+				<div class="rounded-xl border border-border bg-canvas p-2.5">
+					<p class="text-[10px] font-semibold tracking-wider text-ink-subtle uppercase">Coordenadas</p>
+					<p class="tabular-nums mt-0.5 text-xs font-semibold text-ink">
+						{selectedFeature.geometry.coordinates[1].toFixed(5)}, {selectedFeature.geometry.coordinates[0].toFixed(5)}
+					</p>
+				</div>
+			</div>
+
+			<p class="text-xs text-ink-muted">
+				Registrado por <strong class="text-ink">{selectedFeature.properties.facilitator_name}</strong>
+				· {formatDateTime(selectedFeature.properties.updated_at)}
+			</p>
+
+			{#if activeFeaturePhotos.length > 0}
+				<div class="grid grid-cols-2 gap-2">
+					{#each activeFeaturePhotos as photo, idx (photo.id)}
+						<div class="group relative overflow-hidden rounded-xl border border-border bg-canvas">
+							<button
+								type="button"
+								onclick={() =>
+									(lightboxPhoto = {
+										url: photo.url,
+										label: `${selectedFeature?.properties.category_snapshot?.label ?? 'Punto'} · Foto ${idx + 1}`
+									})}
+								class="block w-full"
+							>
+								<img
+									src={photo.thumb_url}
+									alt="Evidencia {idx + 1}"
+									class="h-28 w-full object-cover transition group-hover:scale-105"
+								/>
+							</button>
+							{#if selectedFeature.properties.submission_status === 'draft'}
+								<button
+									type="button"
+									onclick={() => handleDeletePhoto(photo.id)}
+									aria-label="Eliminar foto {idx + 1}"
+									class="absolute top-1.5 right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-lg bg-ink/75 text-white hover:bg-danger"
+								>
+									<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+								</button>
+							{/if}
+						</div>
+					{/each}
+				</div>
+			{/if}
+
+			{#if selectedFeature.properties.submission_status === 'draft'}
+				<div class="space-y-2 border-t border-border pt-3">
+					<div class="flex gap-2">
+						<button
+							type="button"
+							onclick={() => {
+								desktopPanel = 'capture';
+								if (window.innerWidth < 1024) mobileSheet = 'capture';
+							}}
+							class="touch-target inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-subtle"
+						>
+							<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>Editar punto</span>
+						</button>
+						<button
+							type="button"
+							disabled={busy}
+							onclick={finalizeMapSubmission}
+							class="touch-target flex-1 rounded-xl bg-brand px-3 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
+						>
+							Finalizar
+						</button>
+					</div>
+
+					{#if confirmDeleteFeature}
+						<div class="flex items-center justify-between gap-2 rounded-xl border border-danger-border bg-danger-soft px-3 py-2 text-xs">
+							<span class="font-medium text-danger">¿Eliminar punto?</span>
+							<div class="flex gap-1.5">
+								<button
+									type="button"
+									onclick={handleDeleteFeature}
+									class="rounded-lg bg-danger px-2.5 py-1 font-semibold text-white"
+								>
+									Eliminar
+								</button>
+								<button
+									type="button"
+									onclick={() => (confirmDeleteFeature = false)}
+									class="rounded-lg border border-border bg-surface px-2.5 py-1 text-ink"
+								>
+									Cancelar
+								</button>
+							</div>
+						</div>
+					{:else}
+						<button
+							type="button"
+							onclick={() => (confirmDeleteFeature = true)}
+							class="w-full rounded-xl py-2 text-xs font-medium text-danger hover:bg-danger-soft"
+						>
+							Eliminar punto
+						</button>
+					{/if}
+				</div>
+			{:else if session.isAdmin}
+				<form onsubmit={handleAdminEditFeature} class="space-y-3 border-t border-border pt-3">
+					<p class="text-xs font-semibold text-ink">Corrección administrativa</p>
+					<div>
+						<label for="admin-edit-cat" class="mb-1 block text-[11px] font-medium text-ink-muted">
+							Categoría
+						</label>
+						<select
+							id="admin-edit-cat"
+							bind:value={captureMarkerTypeId}
+							class="h-10 w-full rounded-xl border border-border bg-canvas px-3 text-xs text-ink"
+						>
+							{#each markerTypes as mt (mt.id)}
+								<option value={mt.id}>{mt.label}</option>
+							{/each}
+						</select>
+					</div>
+					<div>
+						<label for="admin-edit-comment" class="mb-1 block text-[11px] font-medium text-ink-muted">
+							Comentario
+						</label>
+						<textarea
+							id="admin-edit-comment"
+							rows="2"
+							bind:value={captureComment}
+							class="w-full rounded-xl border border-border bg-canvas p-2.5 text-xs text-ink"
+						></textarea>
+					</div>
+					<div>
+						<label for="admin-edit-reason" class="mb-1 block text-[11px] font-medium text-ink-muted">
+							Motivo de corrección (auditoría)
+						</label>
+						<input
+							id="admin-edit-reason"
+							type="text"
+							bind:value={adminFeatureReason}
+							required
+							minlength="3"
+							placeholder="Ej. Reclasificación tras revisión"
+							class="h-10 w-full rounded-xl border border-border bg-canvas px-3 text-xs text-ink"
+						/>
+					</div>
+					<button
+						type="submit"
+						disabled={busy}
+						class="touch-target w-full rounded-xl bg-ink px-4 text-xs font-semibold text-white hover:bg-ink/90 disabled:opacity-60"
+					>
+						Guardar corrección
+					</button>
+				</form>
+			{/if}
+
+			<a
+				href={`/encuestas/relevamiento?id=${encodeURIComponent(selectedFeature.properties.submission_id)}`}
+				class="touch-target flex items-center justify-center gap-1.5 rounded-xl border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-subtle"
+			>
+				<span>Ver relevamiento vinculado</span>
+				<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+			</a>
+		</div>
+	{/if}
+{/snippet}

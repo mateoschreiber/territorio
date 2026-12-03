@@ -12,6 +12,9 @@ use crate::error::AppError;
 use crate::modules::audit::record_audit;
 use crate::modules::auth::{AdminUser, AuthUser};
 
+pub const DEFAULT_MAP_CENTER: [f64; 2] = [-55.8569, -27.3334];
+pub const DEFAULT_MAP_ZOOM: f64 = 14.0;
+
 #[derive(Serialize, FromRow)]
 pub struct ProjectDto {
     pub id: Uuid,
@@ -269,6 +272,23 @@ pub fn merge_and_validate_project_config(
                 ));
             }
         }
+        if let Some(basemap) = map_obj.get("basemap") {
+            if basemap
+                .as_str()
+                .map(|b| !matches!(b, "editorial" | "streets" | "satellite"))
+                .unwrap_or(true)
+            {
+                return Err(AppError::unprocessable(
+                    "invalid_map_config",
+                    "config.map.basemap debe ser 'editorial', 'streets' o 'satellite'.",
+                ));
+            }
+        }
+    } else {
+        base.insert(
+            "map".to_string(),
+            json!({ "center": DEFAULT_MAP_CENTER, "zoom": DEFAULT_MAP_ZOOM }),
+        );
     }
 
     Ok(Value::Object(base))
@@ -718,6 +738,154 @@ pub async fn remove_member(
     tx.commit().await?;
 
     list_members(AdminUser(admin), State(state), Path(project_id)).await
+}
+
+#[derive(Serialize, FromRow)]
+pub struct PublishedFormSummary {
+    pub form_id: Uuid,
+    pub form_version_id: Uuid,
+    pub title: String,
+    pub version_number: i32,
+}
+
+#[derive(Serialize, FromRow)]
+pub struct RecentSubmissionSummary {
+    pub id: Uuid,
+    pub status: String,
+    pub participation_mode: String,
+    pub form_title: Option<String>,
+    pub feature_count: i64,
+    pub updated_at: DateTime<Utc>,
+    pub facilitator_name: String,
+}
+
+#[derive(Serialize)]
+pub struct ProjectSummaryResponse {
+    pub project_id: Uuid,
+    pub submissions_total: i64,
+    pub submissions_finalized: i64,
+    pub submissions_draft: i64,
+    pub surveys_count: i64,
+    pub features_count: i64,
+    pub photos_count: i64,
+    pub published_form: Option<PublishedFormSummary>,
+    pub recent_submissions: Vec<RecentSubmissionSummary>,
+}
+
+#[derive(FromRow)]
+struct SummaryCountsRow {
+    submissions_total: i64,
+    submissions_finalized: i64,
+    submissions_draft: i64,
+    surveys_count: i64,
+}
+
+pub async fn project_summary(
+    user: AuthUser,
+    State(state): State<AppState>,
+    Path(project_id): Path<Uuid>,
+) -> Result<Json<ProjectSummaryResponse>, AppError> {
+    ensure_project_access(&state.pool, &user, project_id).await?;
+    let is_admin = user.is_admin();
+
+    let counts = sqlx::query_as::<_, SummaryCountsRow>(
+        r#"
+        SELECT
+            COUNT(s.id) FILTER (WHERE s.status <> 'archived')::bigint AS submissions_total,
+            COUNT(s.id) FILTER (WHERE s.status IN ('finalized', 'reviewed'))::bigint AS submissions_finalized,
+            COUNT(s.id) FILTER (WHERE s.status = 'draft')::bigint AS submissions_draft,
+            COUNT(sr.id) FILTER (WHERE sr.started = TRUE AND s.status <> 'archived')::bigint AS surveys_count
+        FROM submissions s
+        LEFT JOIN survey_responses sr ON sr.submission_id = s.id
+        WHERE s.project_id = $1
+          AND ($2::boolean OR s.status <> 'draft' OR s.facilitator_id = $3)
+        "#,
+    )
+    .bind(project_id)
+    .bind(is_admin)
+    .bind(user.id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let features_count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(gf.id)::bigint
+        FROM geo_features gf
+        JOIN submissions s ON s.id = gf.submission_id AND s.project_id = gf.project_id
+        WHERE gf.project_id = $1
+          AND s.status <> 'archived'
+          AND ($2::boolean OR s.status <> 'draft' OR s.facilitator_id = $3)
+        "#,
+    )
+    .bind(project_id)
+    .bind(is_admin)
+    .bind(user.id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let photos_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM files WHERE project_id = $1")
+            .bind(project_id)
+            .fetch_one(&state.pool)
+            .await?;
+
+    let published_form = sqlx::query_as::<_, PublishedFormSummary>(
+        r#"
+        SELECT
+            fv.form_id,
+            fv.id AS form_version_id,
+            f.title,
+            fv.version_number
+        FROM form_versions fv
+        JOIN forms f ON f.id = fv.form_id AND f.project_id = fv.project_id
+        WHERE fv.project_id = $1 AND fv.status = 'published'
+        ORDER BY fv.published_at DESC NULLS LAST, fv.created_at DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(project_id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let recent_submissions = sqlx::query_as::<_, RecentSubmissionSummary>(
+        r#"
+        SELECT
+            s.id,
+            s.status,
+            s.participation_mode,
+            f.title AS form_title,
+            (SELECT COUNT(*)::bigint FROM geo_features gf WHERE gf.submission_id = s.id AND gf.project_id = s.project_id) AS feature_count,
+            s.updated_at,
+            u.display_name AS facilitator_name
+        FROM submissions s
+        JOIN users u ON u.id = s.facilitator_id
+        LEFT JOIN survey_responses sr ON sr.submission_id = s.id
+        LEFT JOIN form_versions fv ON fv.id = sr.form_version_id
+        LEFT JOIN forms f ON f.id = fv.form_id
+        WHERE s.project_id = $1
+          AND s.status <> 'archived'
+          AND ($2::boolean OR s.status <> 'draft' OR s.facilitator_id = $3)
+        ORDER BY s.updated_at DESC
+        LIMIT 6
+        "#,
+    )
+    .bind(project_id)
+    .bind(is_admin)
+    .bind(user.id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(ProjectSummaryResponse {
+        project_id,
+        submissions_total: counts.submissions_total,
+        submissions_finalized: counts.submissions_finalized,
+        submissions_draft: counts.submissions_draft,
+        surveys_count: counts.surveys_count,
+        features_count,
+        photos_count,
+        published_form,
+        recent_submissions,
+    }))
 }
 
 async fn ensure_project_exists(pool: &sqlx::PgPool, id: Uuid) -> Result<(), AppError> {

@@ -124,6 +124,7 @@ fn build_router(state: AppState) -> Router {
             "/projects/{id}",
             get(projects::get_project).patch(projects::update_project),
         )
+        .route("/projects/{id}/summary", get(projects::project_summary))
         .route("/projects/{id}/archive", post(projects::archive_project))
         .route("/projects/{id}/clone", post(projects::clone_project))
         .route(
@@ -340,6 +341,20 @@ mod tests {
         assert!(
             merge_and_validate_project_config(None, Some(json!({ "allow_anonymous": "no" })))
                 .is_err()
+        );
+        assert!(
+            merge_and_validate_project_config(
+                None,
+                Some(json!({ "map": { "center": [-55.8569, -27.3334], "zoom": 14, "basemap": "editorial" } }))
+            )
+            .is_ok()
+        );
+        assert!(
+            merge_and_validate_project_config(
+                None,
+                Some(json!({ "map": { "basemap": "invalid" } }))
+            )
+            .is_err()
         );
     }
 

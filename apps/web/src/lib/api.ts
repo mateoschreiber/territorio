@@ -14,6 +14,7 @@ import type {
 	ProjectDto,
 	ProjectMemberDto,
 	ProjectStatus,
+	ProjectSummaryResponse,
 	SubmissionDetailResponse,
 	SubmissionListItemDto,
 	SubmissionParticipationMode,
@@ -112,6 +113,8 @@ export const api = {
 			const qs = status ? `?status=${encodeURIComponent(status)}` : '';
 			return request<{ projects: ProjectDto[] }>(`/projects${qs}`);
 		},
+		summary: (projectId: string) =>
+			request<ProjectSummaryResponse>(`/projects/${projectId}/summary`),
 		create: (payload: {
 			name: string;
 			description: string;

@@ -4,7 +4,7 @@
 
 PWA privada, mobile-first y autoalojable para que equipos de campo recopilen encuestas, propuestas georreferenciadas y evidencias fotográficas. Diseñada para conectar las voces de la comunidad con análisis y herramientas GIS como QGIS.
 
-`Estado: fases 0–3 implementadas (base, cuentas/proyectos, encuestas, mapa/GPS/fotos verificados localmente) · fases 4–6 pendientes · no apto aún para datos reales de producción`
+`Estado: fases 0–3 implementadas + rediseño UI/UX y mapa en Encarnación verificados localmente · fases 4–6 pendientes · no apto aún para datos reales de producción`
 
 ## Capacidades actuales vs. hoja de ruta
 
@@ -14,7 +14,7 @@ PWA privada, mobile-first y autoalojable para que equipos de campo recopilen enc
 | Autenticación y cuentas | **Implementado (F1)** | Login/logout/sesiones opacas revocables (Argon2id, cookies `HttpOnly`), bootstrap único de admin con bloqueo advisory, CRUD de cuentas exclusivo para administradores, protección del último admin y desactivación segura ante referencias (`SAVEPOINT`). |
 | Proyectos y membresías | **Implementado (F1)** | CRUD de proyectos independientes, archivo sin pérdida de datos, clonación de configuración básica (sin miembros ni datos) y aislamiento estricto por membresía para facilitadores. |
 | Encuestas versionadas | **Implementado (F2)** | Constructor visual por secciones, publicación inmutable, plantilla editable de referencia (Villa Cándida, 17 ítems / 11 obligatorios), modalidad anónima/voluntaria, borradores locales (Dexie/IndexedDB) + sincronización con revisión optimista (`409`), finalización validada en servidor y edición administrativa auditada. |
-| Mapa, GPS y fotos | **Implementado (F3)** | MapLibre GL JS (carga diferida en `/mapa`), puntos WGS84 con índice GiST + `bbox` + clustering GeoJSON, captura GPS/manual/ajuste conservando fix original, 10 categorías editables Villa Cándida y fotografías privadas sin EXIF con miniaturas (`2048px` / `320px`). |
+| Mapa, GPS y fotos | **Implementado (F3 + UI)** | MapLibre GL JS full-bleed centrado por defecto en Encarnación (`-27.3334, -55.8569`), selector de mapa base (Claro/Calles/Satélite), puntos WGS84 con índice GiST + `bbox` + clustering GeoJSON, captura GPS/manual/ajuste conservando fix original, 10 categorías editables Villa Cándida y fotografías privadas sin EXIF con miniaturas (`2048px` / `320px`) y lightbox nativo. |
 | Revisión, estadísticas y GIS | Pendiente (F4–F5) | Sincronización tolerante avanzada, clonación completa de formularios/categorías, agregaciones SQL con ECharts y exportación GeoJSON/CSV/XLSX/GeoPackage para QGIS. |
 
 Pensada primero para teléfonos en campo (320 px en adelante) y también para escritorios: navegación inferior móvil, barra lateral en escritorio y objetivos táctiles de 44 px. No requiere cuentas para los vecinos ni suscripciones comerciales de mapas o formularios.

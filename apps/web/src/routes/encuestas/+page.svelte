@@ -122,7 +122,7 @@
 			await loadAll(session.activeProjectId);
 		} catch (err) {
 			if (err instanceof ApiClientError && err.status === 409) {
-				errorMessage = 'Conflicto de revisión (409). Abre el borrador para resolverlo sin perder tus cambios.';
+				errorMessage = 'Conflicto de cambios. Abre el borrador para resolverlo sin perder tus datos.';
 			} else {
 				errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo sincronizar el borrador.';
 			}
@@ -411,20 +411,20 @@
 	<div class="space-y-5">
 		<header class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 			<div>
-				<p class="text-xs font-semibold tracking-wide text-brand uppercase">
+				<h1 class="font-display text-2xl font-bold tracking-tight text-ink">Encuestas</h1>
+				<p class="mt-0.5 text-sm text-ink-muted">
 					{session.activeProject.name}
 				</p>
-				<h1 class="mt-0.5 text-2xl font-semibold tracking-tight text-ink">Encuestas</h1>
 			</div>
 
 			{#if session.isAdmin}
-				<div class="flex rounded-lg border border-border bg-surface p-1" role="tablist">
+				<div class="flex rounded-xl border border-border bg-surface p-1 shadow-(--shadow-xs)" role="tablist">
 					<button
 						type="button"
 						role="tab"
 						aria-selected={activeTab === 'relevamientos'}
 						onclick={() => (activeTab = 'relevamientos')}
-						class="touch-target rounded-md px-3.5 text-sm font-medium transition {activeTab === 'relevamientos'
+						class="touch-target rounded-lg px-4 text-sm font-semibold transition {activeTab === 'relevamientos'
 							? 'bg-brand text-white'
 							: 'text-ink-muted hover:text-ink'}"
 					>
@@ -435,11 +435,11 @@
 						role="tab"
 						aria-selected={activeTab === 'formularios'}
 						onclick={() => (activeTab = 'formularios')}
-						class="touch-target rounded-md px-3.5 text-sm font-medium transition {activeTab === 'formularios'
+						class="touch-target rounded-lg px-4 text-sm font-semibold transition {activeTab === 'formularios'
 							? 'bg-brand text-white'
 							: 'text-ink-muted hover:text-ink'}"
 					>
-						Constructor y versiones
+						Constructor
 					</button>
 				</div>
 			{/if}
@@ -478,13 +478,34 @@
 					</div>
 
 					{#if session.activeProject.status === 'archived'}
-						<span class="rounded-lg border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink-muted">
+						<span class="rounded-xl border border-border bg-surface-subtle px-3.5 py-2 text-xs font-medium text-ink-muted">
 							Proyecto archivado (solo lectura)
 						</span>
 					{:else if !selectedFormIdForNew}
-						<span class="rounded-lg border border-border bg-surface-subtle px-3 py-2 text-xs font-medium text-ink-muted">
-							Sin formulario publicado aún
-						</span>
+						{#if session.isAdmin}
+							<div class="flex flex-wrap gap-2">
+								<button
+									type="button"
+									disabled={busy}
+									onclick={() => createForm('villa_candida')}
+									class="touch-target inline-flex items-center gap-2 rounded-xl bg-brand px-4 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
+								>
+									<Sparkles class="h-4 w-4" aria-hidden="true" />
+									<span>Cargar plantilla Villa Cándida</span>
+								</button>
+								<button
+									type="button"
+									onclick={() => (activeTab = 'formularios')}
+									class="touch-target inline-flex items-center gap-2 rounded-xl border border-border bg-canvas px-4 text-xs font-semibold text-ink hover:bg-surface-subtle"
+								>
+									<span>Ir al constructor</span>
+								</button>
+							</div>
+						{:else}
+							<span class="rounded-xl border border-border bg-surface-subtle px-3.5 py-2 text-xs font-medium text-ink-muted">
+								Sin formulario publicado aún
+							</span>
+						{/if}
 					{:else}
 						<div class="flex flex-col gap-2 sm:flex-row sm:items-center">
 							{#if forms.filter((f) => f.published_version).length > 1}
@@ -653,9 +674,9 @@
 											</span>
 										</div>
 										<p class="mt-1 text-xs text-ink-muted">
-											Facilitador: {sub.facilitator_name} ·
-											{sub.participation_mode === 'voluntary' ? 'Voluntaria' : 'Anónima'} ·
-											{sub.feature_count} punto(s) · Rev. {sub.revision} · {formatDate(sub.updated_at)}
+											{sub.facilitator_name} ·
+											{sub.participation_mode === 'voluntary' ? 'Con datos voluntarios' : 'Anónima'} ·
+											{sub.feature_count} {sub.feature_count === 1 ? 'punto' : 'puntos'} · {formatDate(sub.updated_at)}
 										</p>
 									</div>
 

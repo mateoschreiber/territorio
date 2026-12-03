@@ -3,18 +3,18 @@
 @theme {
 	--color-canvas: #f6f5f0;
 	--color-surface: #ffffff;
-	--color-surface-subtle: #efede6;
-	--color-border: #dad6ca;
-	--color-border-strong: #bdb7a7;
+	--color-surface-subtle: #efece4;
+	--color-border: rgba(22, 32, 28, 0.11);
+	--color-border-strong: rgba(22, 32, 28, 0.22);
 
-	--color-ink: #19221e;
-	--color-ink-muted: #4f5d56;
+	--color-ink: #16201c;
+	--color-ink-muted: #516059;
 	--color-ink-subtle: #66756d;
 
 	--color-brand: #1f5c45;
 	--color-brand-hover: #174634;
 	--color-brand-soft: #e6f0eb;
-	--color-brand-border: #b8d3c6;
+	--color-brand-border: #b6d2c5;
 
 	--color-accent: #8f5324;
 	--color-accent-soft: #f7ece2;
@@ -25,8 +25,14 @@
 	--color-danger-border: #fecdca;
 
 	--font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-	--radius-card: 0.75rem;
-	--radius-control: 0.5rem;
+	--font-display: 'Plus Jakarta Sans', 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+	--shadow-xs: 0 1px 2px rgba(22, 32, 28, 0.05);
+	--shadow-sm: 0 4px 14px rgba(22, 32, 28, 0.07), 0 1px 3px rgba(22, 32, 28, 0.05);
+	--shadow-float: 0 12px 32px rgba(22, 32, 28, 0.14), 0 2px 6px rgba(22, 32, 28, 0.06);
+
+	--radius-card: 1rem;
+	--radius-control: 0.625rem;
 }
 
 @layer base {
@@ -45,10 +51,24 @@
 		color: var(--color-ink);
 	}
 
+	h1,
+	h2,
+	h3 {
+		font-family: var(--font-display);
+	}
+
 	:focus-visible {
-		outline: 2px solid var(--color-brand);
+		outline: 2.5px solid var(--color-brand);
 		outline-offset: 2px;
 	}
+}
+
+.font-display {
+	font-family: var(--font-display);
+}
+
+.tabular-nums {
+	font-variant-numeric: tabular-nums;
 }
 
 .safe-top {
@@ -78,6 +98,36 @@ summary {
 	textarea {
 		font-size: 16px;
 	}
+}
+
+/* Native <dialog> scroll containment & backdrop (Modern Web Guidance) */
+dialog:modal {
+	overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+	background-color: rgba(22, 32, 28, 0.45);
+	backdrop-filter: blur(3px);
+	overflow: hidden;
+	overscroll-behavior: contain;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+	position: absolute !important;
+	clip-path: inset(50%) !important;
+	overflow: hidden !important;
+	width: 1px !important;
+	height: 1px !important;
+	margin: -1px !important;
+	padding: 0 !important;
+	border: 0 !important;
+	white-space: nowrap !important;
+}
+
+.table-wrap {
+	overflow-x: auto;
+	max-inline-size: 100%;
+	container-type: inline-size;
 }
 
 @media (prefers-reduced-motion: reduce) {

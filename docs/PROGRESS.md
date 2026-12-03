@@ -1,6 +1,6 @@
 # Estado de implementación
 
-**Estado:** fases 0, 1, 2 y 3 implementadas y verificadas localmente (puerta de aceptación F3 alcanzada); fases 4 a 6 pendientes.
+**Estado:** fases 0, 1, 2 y 3 implementadas + rediseño UI/UX y mapa en Encarnación verificados localmente; fases 4 a 6 pendientes.
 
 | Fase | Estado | Evidencia |
 |---|---|---|

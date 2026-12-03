@@ -1,21 +1,72 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import {
-		FolderKanban,
-		Users,
 		ClipboardList,
 		MapPin,
-		BarChart3,
+		Plus,
 		ArrowRight,
-		CheckCircle2,
+		FolderKanban,
 		Clock
 	} from '@lucide/svelte';
+	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
-	import { formatDate, modeLabel, roleLabel, statusBadgeClass, statusLabel } from '$lib/format';
+	import { listLocalDrafts, syncStateLabel, type LocalSubmissionDraft } from '$lib/drafts';
+	import {
+		formatDateTime,
+		modeLabel,
+		participationModeLabel,
+		statusBadgeClass,
+		statusLabel,
+		submissionBadgeClass,
+		submissionStatusLabel
+	} from '$lib/format';
+	import type { ProjectSummaryResponse } from '$lib/types';
 
-	function onSelectProject(event: Event) {
-		const target = event.currentTarget as HTMLSelectElement;
-		session.selectProject(target.value || null);
+	let summary = $state<ProjectSummaryResponse | null>(null);
+	let localDrafts = $state<LocalSubmissionDraft[]>([]);
+	let loading = $state(false);
+	let errorMessage = $state('');
+	let lastLoadedPid: string | null = null;
+
+	$effect(() => {
+		const pid = session.activeProjectId;
+		if (pid && pid !== lastLoadedPid) {
+			lastLoadedPid = pid;
+			loadDashboard(pid);
+		} else if (!pid) {
+			summary = null;
+			localDrafts = [];
+		}
+	});
+
+	async function loadDashboard(projectId: string) {
+		loading = true;
+		errorMessage = '';
+		try {
+			const [sumRes, draftsRes] = await Promise.all([
+				api.projects.summary(projectId),
+				session.user ? listLocalDrafts(session.user.id, projectId) : Promise.resolve([])
+			]);
+			summary = sumRes;
+			localDrafts = draftsRes.filter((d) => d.syncState !== 'synced');
+		} catch (err) {
+			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo cargar el resumen.';
+		} finally {
+			loading = false;
+		}
 	}
+
+	function startNewSurvey() {
+		const fv = summary?.published_form?.form_version_id;
+		if (!fv) {
+			goto('/encuestas');
+			return;
+		}
+		const id = crypto.randomUUID();
+		goto(`/encuestas/relevamiento?id=${encodeURIComponent(id)}&fv=${encodeURIComponent(fv)}&new=1`);
+	}
+
+	const participationMode = $derived(session.activeProject?.config?.participation_mode ?? 'both');
 </script>
 
 <svelte:head>
@@ -23,224 +74,271 @@
 </svelte:head>
 
 <div class="space-y-6">
-	<header class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-		<div>
-			<p class="text-xs font-semibold tracking-wide text-brand uppercase">
-				{session.user ? roleLabel(session.user.role) : ''}
-			</p>
-			<h1 class="mt-0.5 text-2xl font-semibold tracking-tight text-ink">
-				Hola, {session.user?.display_name}
-			</h1>
-			<p class="mt-1 text-sm text-ink-muted">
-				Selecciona el proyecto de trabajo para organizar las actividades del equipo.
-			</p>
+	{#if session.loadError}
+		<div
+			role="alert"
+			class="rounded-2xl border border-danger-border bg-danger-soft p-5 text-sm text-danger"
+		>
+			<p class="font-medium">{session.loadError}</p>
+			<button
+				type="button"
+				onclick={() => session.loadProjects()}
+				class="touch-target mt-3 rounded-lg border border-danger-border bg-surface px-4 text-xs font-semibold text-danger hover:bg-danger-soft"
+			>
+				Reintentar
+			</button>
 		</div>
-	</header>
-
-	<!-- Active project card + mobile selector -->
-	<section
-		aria-labelledby="active-project-heading"
-		class="rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-6"
-	>
-		<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-			<div class="min-w-0 flex-1">
-				<h2 id="active-project-heading" class="text-xs font-semibold tracking-wide text-ink-muted uppercase">
-					Proyecto activo
-				</h2>
-
-				{#if session.loadError}
-					<div
-						role="alert"
-						class="mt-3 rounded-lg border border-danger-border bg-danger-soft px-3.5 py-2.5 text-sm text-danger"
+	{:else if !session.activeProject}
+		<section class="rounded-2xl border border-border bg-surface p-8 text-center shadow-(--shadow-xs)">
+			<h1 class="font-display text-xl font-bold text-ink">Sin proyectos disponibles</h1>
+			<p class="mt-2 text-sm text-ink-muted">
+				{#if session.isAdmin}
+					Crea un proyecto para comenzar a relevar encuestas y puntos en el mapa.
+				{:else}
+					Tu cuenta todavía no tiene proyectos asignados. Solicita acceso a un administrador.
+				{/if}
+			</p>
+			{#if session.isAdmin}
+				<a
+					href="/proyectos"
+					class="touch-target mt-5 inline-flex items-center gap-2 rounded-xl bg-brand px-5 text-sm font-semibold text-white transition hover:bg-brand-hover"
+				>
+					<FolderKanban class="h-4 w-4" aria-hidden="true" />
+					<span>Ir a Proyectos</span>
+				</a>
+			{/if}
+		</section>
+	{:else}
+		<!-- Project Hero -->
+		<header class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+			<div class="min-w-0">
+				<div class="flex flex-wrap items-center gap-2">
+					<span
+						class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold {statusBadgeClass(
+							session.activeProject.status
+						)}"
 					>
-						<p>{session.loadError}</p>
-						<button
-							type="button"
-							onclick={() => session.loadProjects()}
-							class="mt-2 rounded-md border border-danger-border bg-surface px-3 py-1 text-xs font-semibold text-danger hover:bg-danger-soft"
-						>
-							Reintentar
-						</button>
-					</div>
-				{:else if session.projects.length === 0}
-					<p class="mt-2 text-base font-medium text-ink">Sin proyectos disponibles</p>
-					<p class="mt-1 text-sm text-ink-muted">
-						{#if session.isAdmin}
-							Aún no creaste proyectos. Crea uno nuevo desde la sección Proyectos.
-						{:else}
-							Tu cuenta todavía no tiene proyectos asignados. Solicita acceso a un administrador.
-						{/if}
+						{statusLabel(session.activeProject.status)}
+					</span>
+					<span class="text-xs font-medium text-ink-subtle">
+						{modeLabel(participationMode)}
+					</span>
+				</div>
+				<h1 class="font-display mt-2 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+					{session.activeProject.name}
+				</h1>
+				{#if session.activeProject.description}
+					<p class="mt-1.5 max-w-2xl text-sm leading-relaxed text-ink-muted">
+						{session.activeProject.description}
 					</p>
-				{:else if session.activeProject}
-					<div class="mt-2 flex flex-wrap items-center gap-2">
-						<p class="text-lg font-semibold text-ink">{session.activeProject.name}</p>
-						<span
-							class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium {statusBadgeClass(
-								session.activeProject.status
-							)}"
-						>
-							{statusLabel(session.activeProject.status)}
-						</span>
-					</div>
-					{#if session.activeProject.description}
-						<p class="mt-2 text-sm leading-relaxed text-ink-muted">
-							{session.activeProject.description}
-						</p>
-					{/if}
-					<dl class="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-xs text-ink-muted">
-						<div>
-							<dt class="inline font-medium text-ink">Modalidad:</dt>
-							<dd class="ml-1 inline">
-								{modeLabel(session.activeProject.config?.participation_mode)}
-							</dd>
-						</div>
-						<div>
-							<dt class="inline font-medium text-ink">Equipo asignado:</dt>
-							<dd class="ml-1 inline tabular-nums">{session.activeProject.member_count}</dd>
-						</div>
-						<div>
-							<dt class="inline font-medium text-ink">Creado:</dt>
-							<dd class="ml-1 inline">{formatDate(session.activeProject.created_at)}</dd>
-						</div>
-					</dl>
 				{/if}
 			</div>
 
-			{#if session.projects.length > 0}
-				<div class="w-full sm:w-64">
-					<label for="home-project-select" class="mb-1.5 block text-xs font-medium text-ink-muted">
-						Cambiar proyecto activo
-					</label>
-					<select
-						id="home-project-select"
-						value={session.activeProjectId ?? ''}
-						onchange={onSelectProject}
-						class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm font-medium text-ink focus:border-brand focus:bg-surface"
+			<div class="flex flex-wrap items-center gap-2.5">
+				{#if participationMode !== 'survey_only'}
+					<a
+						href="/mapa"
+						class="touch-target inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-4 text-sm font-semibold text-ink shadow-(--shadow-xs) transition hover:bg-surface-subtle"
 					>
-						{#each session.projects as project (project.id)}
-							<option value={project.id}>
-								{project.name} ({statusLabel(project.status)})
-							</option>
-						{/each}
-					</select>
-				</div>
-			{/if}
-		</div>
+						<MapPin class="h-4 w-4 text-brand" aria-hidden="true" />
+						<span>Abrir mapa</span>
+					</a>
+				{/if}
 
-		<div class="mt-5 flex flex-wrap gap-3 border-t border-border pt-4">
-			{#if session.activeProject}
+				{#if participationMode !== 'map_only'}
+					{#if summary?.published_form}
+						<button
+							type="button"
+							onclick={startNewSurvey}
+							class="touch-target inline-flex items-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white shadow-(--shadow-xs) transition hover:bg-brand-hover"
+						>
+							<Plus class="h-4 w-4" aria-hidden="true" />
+							<span>Nuevo relevamiento</span>
+						</button>
+					{:else}
+						<a
+							href="/encuestas"
+							class="touch-target inline-flex items-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white shadow-(--shadow-xs) transition hover:bg-brand-hover"
+						>
+							<ClipboardList class="h-4 w-4" aria-hidden="true" />
+							<span>{session.isAdmin ? 'Configurar formulario' : 'Ir a encuestas'}</span>
+						</a>
+					{/if}
+				{/if}
+			</div>
+		</header>
+
+		{#if errorMessage}
+			<div
+				role="alert"
+				class="rounded-xl border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger"
+			>
+				{errorMessage}
+			</div>
+		{/if}
+
+		<!-- KPIs -->
+		<section aria-label="Indicadores del proyecto" class="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+			<div class="rounded-2xl border border-border bg-surface p-4 shadow-(--shadow-xs)">
+				<p class="text-xs font-medium text-ink-muted">Relevamientos</p>
+				<p class="font-display tabular-nums mt-1.5 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+					{loading && !summary ? '—' : (summary?.submissions_total ?? 0)}
+				</p>
+				<p class="mt-1 text-xs font-medium text-brand">
+					{summary ? `${summary.submissions_finalized} finalizados` : 'Cargando…'}
+				</p>
+			</div>
+
+			<div class="rounded-2xl border border-border bg-surface p-4 shadow-(--shadow-xs)">
+				<p class="text-xs font-medium text-ink-muted">Encuestas</p>
+				<p class="font-display tabular-nums mt-1.5 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+					{loading && !summary ? '—' : (summary?.surveys_count ?? 0)}
+				</p>
+				<p class="mt-1 truncate text-xs text-ink-subtle">
+					{summary?.published_form
+						? `v${summary.published_form.version_number} publicada`
+						: 'Sin formulario publicado'}
+				</p>
+			</div>
+
+			<div class="rounded-2xl border border-border bg-surface p-4 shadow-(--shadow-xs)">
+				<p class="text-xs font-medium text-ink-muted">Puntos en mapa</p>
+				<p class="font-display tabular-nums mt-1.5 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+					{loading && !summary ? '—' : (summary?.features_count ?? 0)}
+				</p>
+				<p class="mt-1 text-xs text-ink-subtle">Georreferenciados</p>
+			</div>
+
+			<div class="rounded-2xl border border-border bg-surface p-4 shadow-(--shadow-xs)">
+				<p class="text-xs font-medium text-ink-muted">Fotografías</p>
+				<p class="font-display tabular-nums mt-1.5 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+					{loading && !summary ? '—' : (summary?.photos_count ?? 0)}
+				</p>
+				<p class="mt-1 text-xs text-ink-subtle">
+					{session.activeProject.member_count} integrantes
+				</p>
+			</div>
+		</section>
+
+		<!-- Local unsynced drafts if present -->
+		{#if localDrafts.length > 0}
+			<section
+				aria-labelledby="local-drafts-heading"
+				class="rounded-2xl border border-[#e7c9ae] bg-accent-soft/60 p-4 sm:p-5"
+			>
+				<div class="flex items-center justify-between gap-2">
+					<h2 id="local-drafts-heading" class="font-display flex items-center gap-2 text-sm font-bold text-accent">
+						<Clock class="h-4 w-4" aria-hidden="true" />
+						<span>Borradores locales pendientes ({localDrafts.length})</span>
+					</h2>
+					<a href="/encuestas" class="text-xs font-semibold text-accent hover:underline">
+						Ver todos
+					</a>
+				</div>
+				<ul class="mt-3 space-y-2">
+					{#each localDrafts.slice(0, 3) as draft (draft.id)}
+						<li class="flex items-center justify-between gap-3 rounded-xl border border-[#e7c9ae]/70 bg-surface px-3.5 py-2.5">
+							<div class="min-w-0">
+								<p class="truncate text-sm font-semibold text-ink">{draft.formTitle}</p>
+								<p class="text-xs text-ink-muted">
+									{syncStateLabel(draft.syncState)} · {formatDateTime(draft.updatedAt)}
+								</p>
+							</div>
+							<a
+								href={`/encuestas/relevamiento?id=${encodeURIComponent(draft.id)}&fv=${encodeURIComponent(draft.formVersionId)}`}
+								class="touch-target inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-subtle"
+							>
+								<span>Continuar</span>
+								<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+							</a>
+						</li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
+
+		<!-- Recent Activity -->
+		<section
+			aria-labelledby="recent-activity-heading"
+			class="overflow-hidden rounded-2xl border border-border bg-surface shadow-(--shadow-xs)"
+		>
+			<div class="flex items-center justify-between gap-2 border-b border-border px-5 py-4">
+				<h2 id="recent-activity-heading" class="font-display text-base font-bold text-ink">
+					Actividad reciente
+				</h2>
 				<a
 					href="/encuestas"
-					class="touch-target inline-flex items-center gap-2 rounded-lg bg-brand px-4 text-sm font-medium text-white transition hover:bg-brand-hover"
+					class="text-xs font-semibold text-brand hover:underline"
 				>
-					<ClipboardList class="h-4 w-4" aria-hidden="true" />
-					<span>Ir a encuestas</span>
-					<ArrowRight class="h-4 w-4" aria-hidden="true" />
+					Ver relevamientos
 				</a>
-			{/if}
-
-			<a
-				href="/proyectos"
-				class="touch-target inline-flex items-center gap-2 rounded-lg border border-border bg-canvas px-4 text-sm font-medium text-ink transition hover:bg-surface-subtle"
-			>
-				<FolderKanban class="h-4 w-4" aria-hidden="true" />
-				<span>{session.isAdmin ? 'Gestionar proyectos' : 'Ver mis proyectos'}</span>
-			</a>
-
-			{#if session.isAdmin}
-				<a
-					href="/cuentas"
-					class="touch-target inline-flex items-center gap-2 rounded-lg border border-border bg-canvas px-4 text-sm font-medium text-ink transition hover:bg-surface-subtle"
-				>
-					<Users class="h-4 w-4" aria-hidden="true" />
-					<span>Administrar cuentas</span>
-				</a>
-			{/if}
-		</div>
-	</section>
-
-	<!-- Honest phase status -->
-	<section aria-labelledby="modules-heading" class="space-y-3">
-		<div class="flex items-baseline justify-between gap-2">
-			<h2 id="modules-heading" class="text-base font-semibold text-ink">
-				Módulos de la plataforma
-			</h2>
-			<span class="text-xs text-ink-muted">Fases 0–3 operativas</span>
-		</div>
-
-		<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-			<div class="rounded-xl border border-brand-border bg-surface p-4">
-				<div class="flex items-center justify-between gap-2">
-					<span class="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
-						<CheckCircle2 class="h-4 w-4 text-brand" aria-hidden="true" />
-						Proyectos y accesos
-					</span>
-					<span class="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand">
-						Disponible
-					</span>
-				</div>
-				<p class="mt-2 text-xs leading-relaxed text-ink-muted">
-					Aislamiento por proyecto, clonación de configuración básica, archivo y control de cuentas
-					exclusivo para administradores.
-				</p>
 			</div>
 
-			<a
-				href="/encuestas"
-				class="block rounded-xl border border-brand-border bg-surface p-4 transition hover:border-brand"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<span class="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
-						<CheckCircle2 class="h-4 w-4 text-brand" aria-hidden="true" />
-						Encuestas versionadas
-					</span>
-					<span class="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand">
-						Disponible
-					</span>
+			{#if !summary || summary.recent_submissions.length === 0}
+				<div class="px-5 py-10 text-center">
+					<p class="text-sm font-medium text-ink">Todavía no hay relevamientos en este proyecto</p>
+					<p class="mt-1 text-xs text-ink-muted">
+						Inicia una encuesta o añade puntos directamente en el mapa.
+					</p>
 				</div>
-				<p class="mt-2 text-xs leading-relaxed text-ink-muted">
-					Constructor visual, publicación inmutable, plantilla de referencia Villa Cándida y
-					borradores locales (Dexie) y en servidor.
-				</p>
-			</a>
-
-			<a
-				href="/mapa"
-				class="block rounded-xl border border-brand-border bg-surface p-4 transition hover:border-brand"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<span class="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
-						<CheckCircle2 class="h-4 w-4 text-brand" aria-hidden="true" />
-						Mapa, GPS y fotos
-					</span>
-					<span class="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand">
-						Disponible
-					</span>
+			{:else}
+				<div class="table-wrap">
+					<table class="w-full border-collapse text-left text-sm">
+						<thead>
+							<tr class="border-b border-border bg-canvas/60 text-[11px] font-semibold tracking-wider text-ink-subtle uppercase">
+								<th scope="col" class="px-5 py-3">Registro</th>
+								<th scope="col" class="px-4 py-3">Modalidad</th>
+								<th scope="col" class="px-4 py-3">Estado</th>
+								<th scope="col" class="px-4 py-3">Actualizado</th>
+								<th scope="col" class="px-5 py-3 text-right">Acción</th>
+							</tr>
+						</thead>
+						<tbody class="divide-y divide-border">
+							{#each summary.recent_submissions as item (item.id)}
+								<tr class="transition hover:bg-canvas/50">
+									<td class="px-5 py-3.5">
+										<p class="font-semibold text-ink">
+											{item.form_title ?? 'Relevamiento en mapa'}
+										</p>
+										<p class="text-xs text-ink-muted">
+											{item.facilitator_name}
+											{#if item.feature_count > 0}
+												· {item.feature_count} {item.feature_count === 1 ? 'punto' : 'puntos'}
+											{/if}
+										</p>
+									</td>
+									<td class="px-4 py-3.5 text-xs text-ink-muted">
+										{participationModeLabel(item.participation_mode)}
+									</td>
+									<td class="px-4 py-3.5">
+										<span
+											class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold {submissionBadgeClass(
+												item.status
+											)}"
+										>
+											{submissionStatusLabel(item.status)}
+										</span>
+									</td>
+									<td class="tabular-nums px-4 py-3.5 text-xs text-ink-muted">
+										{formatDateTime(item.updated_at)}
+									</td>
+									<td class="px-5 py-3.5 text-right">
+										<a
+											href={item.form_title
+												? `/encuestas/relevamiento?id=${encodeURIComponent(item.id)}`
+												: `/mapa?submission=${encodeURIComponent(item.id)}`}
+											class="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-surface-subtle"
+										>
+											<span>Abrir</span>
+											<ArrowRight class="h-3 w-3" aria-hidden="true" />
+										</a>
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
 				</div>
-				<p class="mt-2 text-xs leading-relaxed text-ink-muted">
-					Captura georreferenciada con MapLibre, categorías configurables por proyecto y evidencias
-					fotográficas privadas.
-				</p>
-			</a>
-
-			<div class="rounded-xl border border-border bg-surface/70 p-4 sm:col-span-2 lg:col-span-3">
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<span class="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-muted">
-						<BarChart3 class="h-4 w-4" aria-hidden="true" />
-						Revisión, estadísticas y exportación GIS (GeoPackage / QGIS)
-					</span>
-					<span
-						class="inline-flex items-center gap-1 rounded-full border border-border bg-canvas px-2 py-0.5 text-[11px] font-medium text-ink-muted"
-					>
-						<Clock class="h-3 w-3" aria-hidden="true" />
-						Pendiente · F4–F5
-					</span>
-				</div>
-				<p class="mt-2 text-xs leading-relaxed text-ink-muted">
-					Sincronización tolerante a cortes, auditoría de correcciones, agregaciones SQL con ECharts
-					y exportación a GeoJSON, CSV, Excel y GeoPackage.
-				</p>
-			</div>
-		</div>
-	</section>
+			{/if}
+		</section>
+	{/if}
 </div>

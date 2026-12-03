@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Rediseño UI/UX moderno y Mapa Premium en Encarnación (2026-12-03)
+- **Backend (`projects.rs`, `main.rs`)**: endpoint `GET /api/v1/projects/{id}/summary` con conteos reales de relevamientos, encuestas, puntos, fotos, formulario publicado y actividad reciente; centro por defecto en Encarnación (`[-55.8569, -27.3334]`, zoom `14`) y soporte opcional de `config.map.basemap`.
+- **Sistema visual y accesibilidad (`app.css`, `ModalDialog.svelte`, `format.ts`)**: tipografía editorial (`Plus Jakarta Sans` + `Inter`) manteniendo la paleta territorial (`#F6F5F0` / `#1F5C45` / `#8F5324`), modales y sheets basados en `<dialog closedby="any">` nativo con contención de scroll y fallback para Safari, tablas responsivas con `@container` y etiquetas 100% en español.
+- **Navegación e Inicio (`+layout.svelte`, `+page.svelte`, `login/+page.svelte`)**: eliminación de textos de fase/desarrollo y selector duplicado; inicio operativo con KPIs reales y acceso directo a relevamiento y mapa; toggle accesible de visibilidad de contraseña en `/login` y `/cuentas`.
+- **Mapa full-bleed (`/mapa`)**: apertura por defecto en Encarnación / Villa Cándida, selector de mapa base (**Claro** / **Calles** / **Satélite**), barra de búsqueda y chips de categorías flotantes, pin central de precisión, drawer flotante en escritorio, sheet nativo en móvil y lightbox `<dialog>` para fotografías.
+- **Proyectos, cuentas y encuestas**: formularios de alta/edición/clonación/equipo movidos a `<ModalDialog>`, estado vacío accionable en `/encuestas` cuando falta formulario publicado.
+
 ### Fase 3 — Mapa, GPS y fotografías privadas (2026-12-03)
 - **Migración `0003_map_photos.sql`**: `marker_types`, `geo_features` (Point EPSG:4326 con índice GiST y restricciones de `capture_method`/`accuracy_m`/`original_fix`), `files`, `feature_files` y `response_files` con aislamiento por `project_id`.
 - **Backend (`map.rs`, `files.rs`, `submissions.rs`)**: CRUD y seed de las 10 categorías base de Villa Cándida con `SAVEPOINT` al eliminar; consulta GeoJSON por `bbox` con detección de truncado (`limit + 1`); upsert idempotente de marcadores y edición administrativa auditada; subida privada multipart (máx. 15 MB) con redimensionado JPEG (`2048px`), miniatura (`320px`) y eliminación de EXIF; soporte completo de finalización en modalidades `survey_only`, `map_only` y `both`.

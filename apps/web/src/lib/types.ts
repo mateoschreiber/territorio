@@ -79,6 +79,7 @@ export interface UserDto {
 export interface ProjectMapConfig {
 	center?: [number, number];
 	zoom?: number;
+	basemap?: 'editorial' | 'streets' | 'satellite';
 	tile_url?: string;
 	attribution?: string;
 }
@@ -101,6 +102,31 @@ export interface ProjectDto {
 	archived_at: string | null;
 	created_at: string;
 	updated_at: string;
+}
+
+export interface ProjectSummaryResponse {
+	project_id: string;
+	submissions_total: number;
+	submissions_finalized: number;
+	submissions_draft: number;
+	surveys_count: number;
+	features_count: number;
+	photos_count: number;
+	published_form: {
+		form_id: string;
+		form_version_id: string;
+		title: string;
+		version_number: number;
+	} | null;
+	recent_submissions: Array<{
+		id: string;
+		status: SubmissionStatus;
+		participation_mode: SubmissionParticipationMode;
+		form_title: string | null;
+		feature_count: number;
+		updated_at: string;
+		facilitator_name: string;
+	}>;
 }
 
 export interface ProjectMemberDto {

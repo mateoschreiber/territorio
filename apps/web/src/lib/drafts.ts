@@ -97,6 +97,6 @@ export function syncStateLabel(state: DraftSyncState): string {
 		case 'error':
 			return 'Error al sincronizar';
 		case 'conflict':
-			return 'Conflicto de revisión (409)';
+			return 'Conflicto de cambios';
 	}
 }
