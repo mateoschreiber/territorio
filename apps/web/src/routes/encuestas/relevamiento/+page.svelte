@@ -154,6 +154,11 @@
 			}
 
 			const remote = await api.submissions.get(pid, submissionId);
+			if (!remote.form_version || !remote.survey_response) {
+				errorMessage = 'Este relevamiento corresponde solo a puntos en mapa; ábrelo desde Mapa.';
+				loading = false;
+				return;
+			}
 			formId = remote.form_version.form_id;
 			formTitle = remote.form_version.form_title;
 			formVersionId = remote.form_version.id;
@@ -399,13 +404,40 @@
 			});
 			status = res.submission.status;
 			serverRevision = res.submission.revision;
-			answers = { ...res.survey_response.answers };
+			answers = { ...(res.survey_response?.answers ?? {}) };
 			adminEditOpen = false;
 			adminReason = '';
 			successMessage = 'Corrección administrativa guardada y registrada en auditoría.';
 		} catch (err) {
 			errorMessage =
 				err instanceof ApiClientError ? err.message : 'No se pudo guardar la corrección.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleSurveyFileUpload(qId: string, event: Event) {
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		const pid = session.activeProjectId;
+		if (!file || !pid) return;
+		busy = true;
+		errorMessage = '';
+		try {
+			if (serverRevision === null || syncState !== 'synced') {
+				const ok = await syncDraftToServer();
+				if (!ok) {
+					errorMessage = 'Sincroniza el borrador antes de subir adjuntos.';
+					return;
+				}
+			}
+			const uploaded = await api.files.uploadResponseFile(pid, submissionId, qId, file);
+			const prev = Array.isArray(answers[qId]) ? [...(answers[qId] as string[])] : [];
+			setAnswer(qId, [...prev, uploaded.id]);
+			successMessage = 'Archivo adjuntado al relevamiento.';
+		} catch (err) {
+			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo subir el archivo.';
 		} finally {
 			busy = false;
 		}
@@ -458,14 +490,25 @@
 {:else}
 	<div class="space-y-5">
 		<div class="flex flex-wrap items-center justify-between gap-3">
-			<button
-				type="button"
-				onclick={() => goto('/encuestas')}
-				class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-subtle"
-			>
-				<ArrowLeft class="h-4 w-4" aria-hidden="true" />
-				<span>Volver a encuestas</span>
-			</button>
+			<div class="flex flex-wrap items-center gap-2">
+				<button
+					type="button"
+					onclick={() => goto('/encuestas')}
+					class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-subtle"
+				>
+					<ArrowLeft class="h-4 w-4" aria-hidden="true" />
+					<span>Volver a encuestas</span>
+				</button>
+
+				{#if status === 'draft' && session.activeProject?.config?.participation_mode !== 'survey_only'}
+					<a
+						href="/mapa?submission={encodeURIComponent(submissionId)}"
+						class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-brand bg-brand-soft px-3 text-xs font-semibold text-brand"
+					>
+						<span>Puntos en mapa</span>
+					</a>
+				{/if}
+			</div>
 
 			{#if status === 'draft'}
 				<div class="flex items-center gap-2">
@@ -825,8 +868,38 @@
 									class="w-full rounded-lg border border-border bg-canvas p-3 text-sm"
 								></textarea>
 							{:else if q.question_type === 'file'}
-								<div class="rounded-lg border border-dashed border-border bg-canvas p-3 text-xs text-ink-muted">
-									Adjuntos fotográficos y archivos se habilitarán en Fase 3 (ítem provisional opcional).
+								{@const attachedIds = Array.isArray(answers[q.id]) ? (answers[q.id] as string[]) : []}
+								<div class="space-y-2">
+									{#if !isReadOnly(q)}
+										<label class="touch-target inline-flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-brand bg-brand-soft/40 px-3.5 text-xs font-semibold text-brand">
+											<span>Adjuntar fotografía (JPEG/PNG/WebP)</span>
+											<input
+												type="file"
+												accept="image/jpeg,image/png,image/webp"
+												onchange={(e) => handleSurveyFileUpload(q.id, e)}
+												class="sr-only"
+											/>
+										</label>
+									{/if}
+									{#if attachedIds.length > 0}
+										<div class="flex flex-wrap gap-2">
+											{#each attachedIds as fid (fid)}
+												<a
+													href="/api/v1/files/{fid}"
+													target="_blank"
+													rel="noopener noreferrer"
+													class="block h-16 w-16 overflow-hidden rounded-lg border border-border"
+												>
+													<img
+														src="/api/v1/files/{fid}?variant=thumb"
+														alt="Adjunto de encuesta"
+														loading="lazy"
+														class="h-full w-full object-cover"
+													/>
+												</a>
+											{/each}
+										</div>
+									{/if}
 								</div>
 							{:else}
 								<input

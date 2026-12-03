@@ -1,10 +1,15 @@
 import type {
 	AuthUser,
+	CaptureMethod,
 	DeleteUserResult,
+	FeatureCollectionResponse,
+	FileSummaryDto,
 	FormDetailResponse,
 	FormListItemDto,
 	FormSchema,
 	FormVersionDto,
+	GeoFeature,
+	MarkerTypeDto,
 	ProjectConfig,
 	ProjectDto,
 	ProjectMemberDto,
@@ -39,7 +44,8 @@ export function setUnauthorizedHandler(handler: () => void): void {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 	const headers = new Headers(init.headers);
-	if (init.body !== undefined && !headers.has('Content-Type')) {
+	const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
+	if (init.body !== undefined && !isFormData && !headers.has('Content-Type')) {
 		headers.set('Content-Type', 'application/json');
 	}
 
@@ -244,5 +250,146 @@ export const api = {
 					body: JSON.stringify(payload)
 				}
 			)
+	},
+	markerTypes: {
+		list: (projectId: string) =>
+			request<{ marker_types: MarkerTypeDto[] }>(`/projects/${projectId}/marker-types`),
+		seedDefault: (projectId: string) =>
+			request<{ marker_types: MarkerTypeDto[] }>(`/projects/${projectId}/marker-types`, {
+				method: 'POST',
+				body: JSON.stringify({ seed_default: true })
+			}),
+		create: (
+			projectId: string,
+			payload: {
+				label: string;
+				color: string;
+				icon?: string;
+				sort_order?: number;
+				require_photo?: boolean;
+				require_comment?: boolean;
+				max_photos?: number;
+			}
+		) =>
+			request<{ marker_types: MarkerTypeDto[] }>(`/projects/${projectId}/marker-types`, {
+				method: 'POST',
+				body: JSON.stringify(payload)
+			}),
+		update: (
+			projectId: string,
+			mtId: string,
+			payload: {
+				label?: string;
+				color?: string;
+				icon?: string;
+				sort_order?: number;
+				active?: boolean;
+				require_photo?: boolean;
+				require_comment?: boolean;
+				max_photos?: number;
+			}
+		) =>
+			request<MarkerTypeDto>(`/projects/${projectId}/marker-types/${mtId}`, {
+				method: 'PATCH',
+				body: JSON.stringify(payload)
+			}),
+		remove: (projectId: string, mtId: string) =>
+			request<{ action: 'deleted' | 'deactivated'; message: string; id: string }>(
+				`/projects/${projectId}/marker-types/${mtId}`,
+				{ method: 'DELETE' }
+			)
+	},
+	features: {
+		list: (
+			projectId: string,
+			params?: {
+				bbox?: string;
+				category?: string;
+				submission_id?: string;
+				status?: SubmissionStatus | '';
+				limit?: number;
+			}
+		) => {
+			const qs = new URLSearchParams();
+			if (params?.bbox) qs.set('bbox', params.bbox);
+			if (params?.category) qs.set('category', params.category);
+			if (params?.submission_id) qs.set('submission_id', params.submission_id);
+			if (params?.status) qs.set('status', params.status);
+			if (params?.limit) qs.set('limit', String(params.limit));
+			const queryStr = qs.toString();
+			return request<FeatureCollectionResponse>(
+				`/projects/${projectId}/features${queryStr ? `?${queryStr}` : ''}`
+			);
+		},
+		upsert: (
+			projectId: string,
+			featureId: string,
+			payload: {
+				submission_id?: string | null;
+				marker_type_id: string;
+				lon: number;
+				lat: number;
+				capture_method: CaptureMethod;
+				accuracy_m?: number | null;
+				original_fix?: [number, number] | null;
+				comment: string;
+				expected_revision?: number;
+			}
+		) =>
+			request<GeoFeature>(`/projects/${projectId}/features/${featureId}`, {
+				method: 'PUT',
+				body: JSON.stringify(payload)
+			}),
+		adminEdit: (
+			projectId: string,
+			featureId: string,
+			payload: {
+				marker_type_id?: string;
+				lon?: number;
+				lat?: number;
+				comment?: string;
+				reason: string;
+				expected_revision?: number;
+			}
+		) =>
+			request<GeoFeature>(`/projects/${projectId}/features/${featureId}/admin-edit`, {
+				method: 'PATCH',
+				body: JSON.stringify(payload)
+			}),
+		remove: (projectId: string, featureId: string) =>
+			request<{ ok: boolean; id: string }>(`/projects/${projectId}/features/${featureId}`, {
+				method: 'DELETE'
+			})
+	},
+	files: {
+		uploadFeaturePhoto: (projectId: string, featureId: string, file: File) => {
+			const fd = new FormData();
+			fd.append('file', file);
+			return request<FileSummaryDto>(`/projects/${projectId}/features/${featureId}/photos`, {
+				method: 'POST',
+				body: fd
+			});
+		},
+		uploadResponseFile: (
+			projectId: string,
+			submissionId: string,
+			questionId: string,
+			file: File
+		) => {
+			const fd = new FormData();
+			fd.append('question_id', questionId);
+			fd.append('file', file);
+			return request<FileSummaryDto>(
+				`/projects/${projectId}/submissions/${submissionId}/files`,
+				{
+					method: 'POST',
+					body: fd
+				}
+			);
+		},
+		remove: (projectId: string, fileId: string) =>
+			request<{ ok: boolean; id: string }>(`/projects/${projectId}/files/${fileId}`, {
+				method: 'DELETE'
+			})
 	}
 };

@@ -76,10 +76,18 @@ export interface UserDto {
 	updated_at: string;
 }
 
+export interface ProjectMapConfig {
+	center?: [number, number];
+	zoom?: number;
+	tile_url?: string;
+	attribution?: string;
+}
+
 export interface ProjectConfig {
 	participation_mode?: ParticipationMode;
 	allow_anonymous?: boolean;
 	voluntary_fields?: string[];
+	map?: ProjectMapConfig;
 	[key: string]: unknown;
 }
 
@@ -171,10 +179,11 @@ export interface SubmissionListItemDto {
 	participation_mode: SubmissionParticipationMode;
 	status: SubmissionStatus;
 	revision: number;
-	form_version_id: string;
-	form_title: string;
-	version_number: number;
-	started: boolean;
+	form_version_id: string | null;
+	form_title: string | null;
+	version_number: number | null;
+	started: boolean | null;
+	feature_count: number;
 	finalized_at: string | null;
 	created_at: string;
 	updated_at: string;
@@ -199,7 +208,7 @@ export interface SubmissionDetailResponse {
 		started: boolean;
 		answers: Record<string, unknown>;
 		updated_at: string;
-	};
+	} | null;
 	form_version: {
 		id: string;
 		form_id: string;
@@ -207,6 +216,76 @@ export interface SubmissionDetailResponse {
 		version_number: number;
 		schema_json: FormSchema;
 		ui_json: Record<string, unknown>;
-	};
+	} | null;
+	feature_count: number;
 	voluntary_data?: VoluntaryData | null;
+}
+
+export type CaptureMethod = 'gps' | 'gps_adjusted' | 'manual';
+
+export interface MarkerTypeDto {
+	id: string;
+	project_id: string;
+	slug: string;
+	label: string;
+	icon: string;
+	color: string;
+	sort_order: number;
+	active: boolean;
+	require_photo: boolean;
+	require_comment: boolean;
+	max_photos: number;
+	feature_count: number;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface FileSummaryDto {
+	id: string;
+	mime_type: string;
+	size_bytes: number;
+	width: number;
+	height: number;
+	url: string;
+	thumb_url: string;
+	created_at: string;
+}
+
+export interface GeoFeatureProperties {
+	id: string;
+	project_id: string;
+	submission_id: string;
+	submission_status: SubmissionStatus;
+	marker_type_id: string;
+	category_snapshot: {
+		label: string;
+		color: string;
+		icon: string;
+	};
+	capture_method: CaptureMethod;
+	accuracy_m: number | null;
+	original_fix: [number, number] | null;
+	comment: string;
+	revision: number;
+	facilitator_id: string;
+	facilitator_name: string;
+	photos: FileSummaryDto[];
+	created_at: string;
+	updated_at: string;
+}
+
+export interface GeoFeature {
+	type: 'Feature';
+	id: string;
+	geometry: {
+		type: 'Point';
+		coordinates: [number, number];
+	};
+	properties: GeoFeatureProperties;
+}
+
+export interface FeatureCollectionResponse {
+	type: 'FeatureCollection';
+	truncated: boolean;
+	features: GeoFeature[];
 }

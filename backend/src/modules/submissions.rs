@@ -23,10 +23,11 @@ pub struct SubmissionListItemDto {
     pub participation_mode: String,
     pub status: String,
     pub revision: i32,
-    pub form_version_id: Uuid,
-    pub form_title: String,
-    pub version_number: i32,
-    pub started: bool,
+    pub form_version_id: Option<Uuid>,
+    pub form_title: Option<String>,
+    pub version_number: Option<i32>,
+    pub started: Option<bool>,
+    pub feature_count: i64,
     pub finalized_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -75,8 +76,9 @@ pub struct SurveyResponseDto {
 #[derive(Serialize)]
 pub struct SubmissionDetailResponse {
     pub submission: SubmissionHeaderDto,
-    pub survey_response: SurveyResponseDto,
-    pub form_version: PinnedFormVersionDto,
+    pub survey_response: Option<SurveyResponseDto>,
+    pub form_version: Option<PinnedFormVersionDto>,
+    pub feature_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voluntary_data: Option<Value>,
 }
@@ -221,14 +223,21 @@ pub async fn list_submissions(
             f.title AS form_title,
             fv.version_number,
             sr.started,
+            COALESCE(fc.cnt, 0)::bigint AS feature_count,
             s.finalized_at,
             s.created_at,
             s.updated_at
         FROM submissions s
         JOIN users u ON u.id = s.facilitator_id
-        JOIN survey_responses sr ON sr.submission_id = s.id
-        JOIN form_versions fv ON fv.id = sr.form_version_id
-        JOIN forms f ON f.id = fv.form_id
+        LEFT JOIN survey_responses sr ON sr.submission_id = s.id
+        LEFT JOIN form_versions fv ON fv.id = sr.form_version_id
+        LEFT JOIN forms f ON f.id = fv.form_id
+        LEFT JOIN (
+            SELECT submission_id, COUNT(*) AS cnt
+            FROM geo_features
+            WHERE project_id = $1
+            GROUP BY submission_id
+        ) fc ON fc.submission_id = s.id
         WHERE s.project_id = $1
           AND ($2::text IS NULL OR s.status = $2)
           AND ($3 OR s.facilitator_id = $4 OR s.status IN ('finalized', 'reviewed'))
@@ -395,17 +404,49 @@ pub async fn upsert_submission(
                 .with_details(json!({ "current_revision": current_revision })));
             }
 
-            let pinned_version: Uuid = sqlx::query_scalar(
+            let pinned_version: Option<Uuid> = sqlx::query_scalar(
                 "SELECT form_version_id FROM survey_responses WHERE submission_id = $1",
             )
             .bind(submission_id)
-            .fetch_one(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-            if pinned_version != payload.form_version_id {
-                return Err(AppError::conflict(
-                    "form_version_pinned",
-                    "No se puede cambiar la versión de encuesta de un relevamiento iniciado.",
-                ));
+
+            match pinned_version {
+                Some(pv) if pv != payload.form_version_id => {
+                    return Err(AppError::conflict(
+                        "form_version_pinned",
+                        "No se puede cambiar la versión de encuesta de un relevamiento iniciado.",
+                    ));
+                }
+                Some(_) => {
+                    sqlx::query(
+                        r#"
+                        UPDATE survey_responses
+                        SET started = $2, answers = $3, updated_at = now()
+                        WHERE submission_id = $1
+                        "#,
+                    )
+                    .bind(submission_id)
+                    .bind(payload.started)
+                    .bind(&payload.answers)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                None => {
+                    sqlx::query(
+                        r#"
+                        INSERT INTO survey_responses (submission_id, project_id, form_version_id, started, answers)
+                        VALUES ($1, $2, $3, $4, $5)
+                        "#,
+                    )
+                    .bind(submission_id)
+                    .bind(project_id)
+                    .bind(payload.form_version_id)
+                    .bind(payload.started)
+                    .bind(&payload.answers)
+                    .execute(&mut *tx)
+                    .await?;
+                }
             }
 
             sqlx::query(
@@ -417,19 +458,6 @@ pub async fn upsert_submission(
             )
             .bind(submission_id)
             .bind(mode)
-            .execute(&mut *tx)
-            .await?;
-
-            sqlx::query(
-                r#"
-                UPDATE survey_responses
-                SET started = $2, answers = $3, updated_at = now()
-                WHERE submission_id = $1
-                "#,
-            )
-            .bind(submission_id)
-            .bind(payload.started)
-            .bind(&payload.answers)
             .execute(&mut *tx)
             .await?;
 
@@ -466,7 +494,12 @@ pub async fn finalize_submission(
     Path((project_id, submission_id)): Path<(Uuid, Uuid)>,
     Json(payload): Json<FinalizeSubmissionRequest>,
 ) -> Result<Json<SubmissionDetailResponse>, AppError> {
-    ensure_project_access(&state.pool, &user, project_id).await?;
+    let project = ensure_project_access(&state.pool, &user, project_id).await?;
+    let project_mode = project
+        .config
+        .get("participation_mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("both");
 
     let mut tx = state.pool.begin().await?;
     let sub: Option<(Uuid, String, i32)> = sqlx::query_as(
@@ -499,7 +532,56 @@ pub async fn finalize_submission(
         .with_details(json!({ "current_revision": current_revision })));
     }
 
-    let (started, answers, schema_json): (bool, Value, Value) = sqlx::query_as(
+    let feature_checks: Vec<(String, String, bool, bool, i64)> = sqlx::query_as(
+        r#"
+        SELECT
+            gf.comment,
+            mt.label,
+            mt.require_comment,
+            mt.require_photo,
+            COUNT(ff.file_id)::bigint AS photo_count
+        FROM geo_features gf
+        JOIN marker_types mt ON mt.id = gf.marker_type_id
+        LEFT JOIN feature_files ff ON ff.feature_id = gf.id
+        WHERE gf.submission_id = $1 AND gf.project_id = $2
+        GROUP BY gf.id, mt.label, mt.require_comment, mt.require_photo
+        "#,
+    )
+    .bind(submission_id)
+    .bind(project_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let feature_count = feature_checks.len();
+    for (comment, cat_label, req_comment, req_photo, photo_count) in &feature_checks {
+        if *req_comment && comment.trim().is_empty() {
+            return Err(AppError::unprocessable(
+                "feature_comment_required",
+                format!("Un marcador de categoría «{cat_label}» requiere comentario obligatorio."),
+            ));
+        }
+        if *req_photo && *photo_count == 0 {
+            return Err(AppError::unprocessable(
+                "feature_photo_required",
+                format!("Un marcador de categoría «{cat_label}» requiere al menos una fotografía."),
+            ));
+        }
+    }
+
+    if project_mode == "survey_only" && feature_count > 0 {
+        return Err(AppError::unprocessable(
+            "map_disabled_for_project",
+            "El proyecto es solo encuesta; no admite marcadores en mapa.",
+        ));
+    }
+    if project_mode == "map_only" && feature_count == 0 {
+        return Err(AppError::unprocessable(
+            "feature_required",
+            "Este proyecto es solo mapa; agrega al menos un punto antes de finalizar.",
+        ));
+    }
+
+    let survey_row: Option<(bool, Value, Value)> = sqlx::query_as(
         r#"
         SELECT sr.started, sr.answers, fv.schema_json
         FROM survey_responses sr
@@ -508,22 +590,39 @@ pub async fn finalize_submission(
         "#,
     )
     .bind(submission_id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
 
-    let schema: FormSchema = serde_json::from_value(schema_json).map_err(AppError::internal)?;
-    if !started || !has_any_meaningful_answer(&schema, &answers) {
+    let mut survey_valid = false;
+    if let Some((started, answers, schema_json)) = survey_row {
+        if started {
+            let schema: FormSchema =
+                serde_json::from_value(schema_json).map_err(AppError::internal)?;
+            let has_ans = has_any_meaningful_answer(&schema, &answers);
+            if !has_ans && feature_count == 0 {
+                return Err(AppError::unprocessable(
+                    "empty_submission",
+                    "Debes completar la encuesta o registrar al menos un punto antes de finalizar.",
+                ));
+            }
+            if has_ans {
+                if let Err(fields) = validate_answers(&schema, &answers, true) {
+                    return Err(AppError::unprocessable(
+                        "validation_failed",
+                        "Faltan preguntas obligatorias o hay respuestas inválidas.",
+                    )
+                    .with_details(json!({ "fields": fields })));
+                }
+                survey_valid = true;
+            }
+        }
+    }
+
+    if !survey_valid && feature_count == 0 {
         return Err(AppError::unprocessable(
             "empty_submission",
-            "Debes responder al menos una pregunta antes de finalizar la encuesta.",
+            "Debes responder la encuesta o registrar al menos un marcador antes de finalizar.",
         ));
-    }
-    if let Err(fields) = validate_answers(&schema, &answers, true) {
-        return Err(AppError::unprocessable(
-            "validation_failed",
-            "Faltan preguntas obligatorias o hay respuestas inválidas.",
-        )
-        .with_details(json!({ "fields": fields })));
     }
 
     sqlx::query(
@@ -543,7 +642,7 @@ pub async fn finalize_submission(
         "submission.finalized",
         "submission",
         Some(submission_id),
-        json!({ "project_id": project_id }),
+        json!({ "project_id": project_id, "feature_count": feature_count, "survey_valid": survey_valid }),
     )
     .await?;
 
@@ -696,16 +795,17 @@ struct DetailRow {
     finalized_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
-    sr_id: Uuid,
-    form_version_id: Uuid,
-    started: bool,
-    answers: Value,
-    sr_updated_at: DateTime<Utc>,
-    form_id: Uuid,
-    form_title: String,
-    version_number: i32,
-    schema_json: Value,
-    ui_json: Value,
+    sr_id: Option<Uuid>,
+    form_version_id: Option<Uuid>,
+    started: Option<bool>,
+    answers: Option<Value>,
+    sr_updated_at: Option<DateTime<Utc>>,
+    form_id: Option<Uuid>,
+    form_title: Option<String>,
+    version_number: Option<i32>,
+    schema_json: Option<Value>,
+    ui_json: Option<Value>,
+    feature_count: i64,
     voluntary_data: Option<Value>,
 }
 
@@ -738,12 +838,13 @@ async fn fetch_submission_detail(
             fv.version_number,
             fv.schema_json,
             fv.ui_json,
+            (SELECT COUNT(*)::bigint FROM geo_features gf WHERE gf.submission_id = s.id) AS feature_count,
             rd.voluntary_data
         FROM submissions s
         JOIN users u ON u.id = s.facilitator_id
-        JOIN survey_responses sr ON sr.submission_id = s.id
-        JOIN form_versions fv ON fv.id = sr.form_version_id
-        JOIN forms f ON f.id = fv.form_id
+        LEFT JOIN survey_responses sr ON sr.submission_id = s.id
+        LEFT JOIN form_versions fv ON fv.id = sr.form_version_id
+        LEFT JOIN forms f ON f.id = fv.form_id
         LEFT JOIN respondent_data rd ON rd.submission_id = s.id
         WHERE s.id = $1 AND s.project_id = $2
         "#,
@@ -766,6 +867,51 @@ async fn fetch_submission_detail(
     let can_see_voluntary =
         user.is_admin() || (row.facilitator_id == user.id && row.status == "draft");
 
+    let survey_response = match (
+        row.sr_id,
+        row.form_version_id,
+        row.started,
+        row.answers,
+        row.sr_updated_at,
+    ) {
+        (Some(sr_id), Some(fv_id), Some(started), Some(answers), Some(sr_updated_at)) => {
+            Some(SurveyResponseDto {
+                id: sr_id,
+                form_version_id: fv_id,
+                started,
+                answers,
+                updated_at: sr_updated_at,
+            })
+        }
+        _ => None,
+    };
+
+    let form_version = match (
+        row.form_version_id,
+        row.form_id,
+        row.form_title,
+        row.version_number,
+        row.schema_json,
+        row.ui_json,
+    ) {
+        (
+            Some(id),
+            Some(form_id),
+            Some(form_title),
+            Some(version_number),
+            Some(schema_json),
+            Some(ui_json),
+        ) => Some(PinnedFormVersionDto {
+            id,
+            form_id,
+            form_title,
+            version_number,
+            schema_json,
+            ui_json,
+        }),
+        _ => None,
+    };
+
     Ok(SubmissionDetailResponse {
         submission: SubmissionHeaderDto {
             id: row.id,
@@ -779,21 +925,9 @@ async fn fetch_submission_detail(
             created_at: row.created_at,
             updated_at: row.updated_at,
         },
-        survey_response: SurveyResponseDto {
-            id: row.sr_id,
-            form_version_id: row.form_version_id,
-            started: row.started,
-            answers: row.answers,
-            updated_at: row.sr_updated_at,
-        },
-        form_version: PinnedFormVersionDto {
-            id: row.form_version_id,
-            form_id: row.form_id,
-            form_title: row.form_title,
-            version_number: row.version_number,
-            schema_json: row.schema_json,
-            ui_json: row.ui_json,
-        },
+        survey_response,
+        form_version,
+        feature_count: row.feature_count,
         voluntary_data: if can_see_voluntary {
             row.voluntary_data
         } else {

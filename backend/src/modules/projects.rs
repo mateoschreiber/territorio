@@ -227,6 +227,50 @@ pub fn merge_and_validate_project_config(
         }
     }
 
+    if let Some(map_val) = base.get("map") {
+        let Some(map_obj) = map_val.as_object() else {
+            return Err(AppError::unprocessable(
+                "invalid_map_config",
+                "config.map debe ser un objeto JSON.",
+            ));
+        };
+        if let Some(center) = map_obj.get("center") {
+            let Some(arr) = center.as_array() else {
+                return Err(AppError::unprocessable(
+                    "invalid_map_config",
+                    "config.map.center debe ser [longitud, latitud].",
+                ));
+            };
+            if arr.len() != 2
+                || arr[0]
+                    .as_f64()
+                    .map(|v| !(-180.0..=180.0).contains(&v))
+                    .unwrap_or(true)
+                || arr[1]
+                    .as_f64()
+                    .map(|v| !(-90.0..=90.0).contains(&v))
+                    .unwrap_or(true)
+            {
+                return Err(AppError::unprocessable(
+                    "invalid_map_config",
+                    "config.map.center tiene coordenadas inválidas.",
+                ));
+            }
+        }
+        if let Some(zoom) = map_obj.get("zoom") {
+            if zoom
+                .as_f64()
+                .map(|z| !(1.0..=20.0).contains(&z))
+                .unwrap_or(true)
+            {
+                return Err(AppError::unprocessable(
+                    "invalid_map_config",
+                    "config.map.zoom debe estar entre 1 y 20.",
+                ));
+            }
+        }
+    }
+
     Ok(Value::Object(base))
 }
 

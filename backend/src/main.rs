@@ -14,7 +14,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::AppConfig;
 use crate::modules::auth::{self, LoginRateLimiter};
-use crate::modules::{forms, health, projects, submissions, users};
+use crate::modules::{files, forms, health, map, projects, submissions, users};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -169,15 +169,51 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/projects/{project_id}/submissions/{submission_id}/admin-edit",
             patch(submissions::admin_edit_submission),
+        )
+        .route(
+            "/projects/{project_id}/marker-types",
+            get(map::list_marker_types).post(map::create_marker_type),
+        )
+        .route(
+            "/projects/{project_id}/marker-types/{mt_id}",
+            patch(map::update_marker_type).delete(map::delete_marker_type),
+        )
+        .route("/projects/{project_id}/features", get(map::list_features))
+        .route(
+            "/projects/{project_id}/features/{feature_id}",
+            axum::routing::put(map::upsert_feature).delete(map::delete_feature),
+        )
+        .route(
+            "/projects/{project_id}/features/{feature_id}/admin-edit",
+            patch(map::admin_edit_feature),
+        )
+        .route("/files/{file_id}", get(files::get_file))
+        .route(
+            "/projects/{project_id}/files/{file_id}",
+            delete(files::delete_file),
         );
 
+    let upload_api = Router::new()
+        .route(
+            "/projects/{project_id}/features/{feature_id}/photos",
+            post(files::upload_feature_photo),
+        )
+        .route(
+            "/projects/{project_id}/submissions/{submission_id}/files",
+            post(files::upload_response_file),
+        )
+        .layer(RequestBodyLimitLayer::new(16 * 1024 * 1024));
+
     Router::new()
-        .nest("/api/v1", api)
+        .nest(
+            "/api/v1",
+            api.layer(RequestBodyLimitLayer::new(1024 * 1024))
+                .merge(upload_api),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::csrf_origin_guard,
         ))
-        .layer(RequestBodyLimitLayer::new(1024 * 1024))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -412,5 +448,48 @@ mod tests {
         let mut bad_id_schema = cond_schema.clone();
         bad_id_schema.sections[0].questions[0].id = "campo__other".to_string();
         assert!(validate_form_schema(&bad_id_schema, false).is_err());
+    }
+
+    #[test]
+    fn wgs84_and_capture_metadata_validation() {
+        use crate::modules::map::{validate_capture_input, validate_hex_color, validate_wgs84};
+
+        assert!(validate_wgs84(-57.5759, -25.2637).is_ok());
+        assert!(validate_wgs84(181.0, -25.0).is_err());
+        assert!(validate_wgs84(-57.0, -91.0).is_err());
+
+        assert!(validate_capture_input("manual", None, None).is_ok());
+        assert!(validate_capture_input("manual", Some(12.0), None).is_err());
+        assert!(validate_capture_input("gps", Some(8.5), None).is_ok());
+        assert!(validate_capture_input("gps_adjusted", Some(8.5), None).is_err());
+        assert!(validate_capture_input("gps_adjusted", Some(8.5), Some((-57.57, -25.26))).is_ok());
+
+        assert_eq!(validate_hex_color("#6ed0ce").unwrap(), "#6ED0CE");
+        assert!(validate_hex_color("red").is_err());
+    }
+
+    #[test]
+    fn image_processing_resizes_and_strips_exif() {
+        use crate::modules::files::{MAX_FULL_DIM, MAX_THUMB_DIM, process_image_bytes};
+        use image::{DynamicImage, ImageFormat, RgbImage};
+        use std::io::Cursor;
+
+        assert!(process_image_bytes(b"not an image").is_err());
+
+        // Genera PNG 2400x1200 en memoria para probar redimensionado y salida JPEG limpia sin EXIF
+        let img = DynamicImage::ImageRgb8(RgbImage::from_fn(2400, 1200, |x, _| {
+            image::Rgb([(x % 255) as u8, 120, 80])
+        }));
+        let mut raw = Cursor::new(Vec::new());
+        img.write_to(&mut raw, ImageFormat::Png).unwrap();
+
+        let processed = process_image_bytes(raw.get_ref()).unwrap();
+        assert!(processed.width <= MAX_FULL_DIM);
+        assert!(processed.height <= MAX_FULL_DIM);
+        assert!(processed.full_bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
+        assert!(!processed.full_bytes.windows(4).any(|w| w == b"Exif"));
+
+        let thumb = image::load_from_memory(&processed.thumb_bytes).unwrap();
+        assert!(thumb.width() <= MAX_THUMB_DIM && thumb.height() <= MAX_THUMB_DIM);
     }
 }

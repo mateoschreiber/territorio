@@ -4,7 +4,7 @@
 
 PWA privada, mobile-first y autoalojable para que equipos de campo recopilen encuestas, propuestas georreferenciadas y evidencias fotográficas. Diseñada para conectar las voces de la comunidad con análisis y herramientas GIS como QGIS.
 
-`Estado: fases 0–2 implementadas (endurecimiento F1 + encuestas versionadas verificadas localmente) · fases 3–6 pendientes · no apto aún para datos reales de producción`
+`Estado: fases 0–3 implementadas (base, cuentas/proyectos, encuestas, mapa/GPS/fotos verificados localmente) · fases 4–6 pendientes · no apto aún para datos reales de producción`
 
 ## Capacidades actuales vs. hoja de ruta
 
@@ -14,7 +14,7 @@ PWA privada, mobile-first y autoalojable para que equipos de campo recopilen enc
 | Autenticación y cuentas | **Implementado (F1)** | Login/logout/sesiones opacas revocables (Argon2id, cookies `HttpOnly`), bootstrap único de admin con bloqueo advisory, CRUD de cuentas exclusivo para administradores, protección del último admin y desactivación segura ante referencias (`SAVEPOINT`). |
 | Proyectos y membresías | **Implementado (F1)** | CRUD de proyectos independientes, archivo sin pérdida de datos, clonación de configuración básica (sin miembros ni datos) y aislamiento estricto por membresía para facilitadores. |
 | Encuestas versionadas | **Implementado (F2)** | Constructor visual por secciones, publicación inmutable, plantilla editable de referencia (Villa Cándida, 17 ítems / 11 obligatorios), modalidad anónima/voluntaria, borradores locales (Dexie/IndexedDB) + sincronización con revisión optimista (`409`), finalización validada en servidor y edición administrativa auditada. |
-| Mapa, GPS y fotos | Pendiente (F3) | MapLibre GL JS, captura GPS/manual, categorías editables y fotografías privadas. |
+| Mapa, GPS y fotos | **Implementado (F3)** | MapLibre GL JS (carga diferida en `/mapa`), puntos WGS84 con índice GiST + `bbox` + clustering GeoJSON, captura GPS/manual/ajuste conservando fix original, 10 categorías editables Villa Cándida y fotografías privadas sin EXIF con miniaturas (`2048px` / `320px`). |
 | Revisión, estadísticas y GIS | Pendiente (F4–F5) | Sincronización tolerante avanzada, clonación completa de formularios/categorías, agregaciones SQL con ECharts y exportación GeoJSON/CSV/XLSX/GeoPackage para QGIS. |
 
 Pensada primero para teléfonos en campo (320 px en adelante) y también para escritorios: navegación inferior móvil, barra lateral en escritorio y objetivos táctiles de 44 px. No requiere cuentas para los vecinos ni suscripciones comerciales de mapas o formularios.
@@ -29,8 +29,8 @@ flowchart LR
     C --> E["Volumen privado (/data/uploads)"]
 ```
 
-- **Backend (`backend/`)**: Rust estable (`territorio-api`), Axum 0.8, Tokio, SQLx 0.8, Argon2id, migraciones SQL versionadas en `migrations/`.
-- **Frontend (`apps/web/`)**: SvelteKit + Svelte 5 + TypeScript + `adapter-static` + Tailwind CSS v4 + `@lucide/svelte` + `dexie` (IndexedDB para borradores locales), manifest PWA, iconos locales y service worker conservador (precachea shell estático sin cachear `/api/`).
+- **Backend (`backend/`)**: Rust estable (`territorio-api`), Axum 0.8 (`multipart`), Tokio, SQLx 0.8, Argon2id, `image` (JPEG/PNG/WebP sin EXIF), migraciones SQL versionadas en `migrations/`.
+- **Frontend (`apps/web/`)**: SvelteKit + Svelte 5 + TypeScript + `adapter-static` + Tailwind CSS v4 + `@lucide/svelte` + `dexie` (IndexedDB para borradores) + `maplibre-gl` (carga diferida en `/mapa`), manifest PWA, iconos locales y service worker conservador (precachea shell estático sin cachear `/api/`).
 - **Infraestructura (`compose.yaml`, `infrastructure/caddy/`)**: imágenes multi-stage sin runtime de Node en producción; PostgreSQL y API sin puertos expuestos al host.
 
 ## Inicio rápido (verificado con Docker Compose)

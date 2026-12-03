@@ -638,7 +638,11 @@
 									<div class="min-w-0">
 										<div class="flex flex-wrap items-center gap-2">
 											<span class="text-sm font-semibold text-ink">
-												{sub.form_title} · v{sub.version_number}
+												{#if sub.form_title}
+													{sub.form_title} · v{sub.version_number}
+												{:else}
+													Relevamiento en mapa ({sub.feature_count} punto{sub.feature_count === 1 ? '' : 's'})
+												{/if}
 											</span>
 											<span
 												class="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium {submissionStatusBadge(
@@ -651,7 +655,7 @@
 										<p class="mt-1 text-xs text-ink-muted">
 											Facilitador: {sub.facilitator_name} ·
 											{sub.participation_mode === 'voluntary' ? 'Voluntaria' : 'Anónima'} ·
-											Rev. {sub.revision} · {formatDate(sub.updated_at)}
+											{sub.feature_count} punto(s) · Rev. {sub.revision} · {formatDate(sub.updated_at)}
 										</p>
 									</div>
 

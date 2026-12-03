@@ -165,7 +165,7 @@
 			<h2 id="modules-heading" class="text-base font-semibold text-ink">
 				Módulos de la plataforma
 			</h2>
-			<span class="text-xs text-ink-muted">Fases 0–2 operativas</span>
+			<span class="text-xs text-ink-muted">Fases 0–3 operativas</span>
 		</div>
 
 		<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -204,24 +204,24 @@
 				</p>
 			</a>
 
-			<div class="rounded-xl border border-border bg-surface/70 p-4">
+			<a
+				href="/mapa"
+				class="block rounded-xl border border-brand-border bg-surface p-4 transition hover:border-brand"
+			>
 				<div class="flex items-center justify-between gap-2">
-					<span class="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-muted">
-						<MapPin class="h-4 w-4" aria-hidden="true" />
+					<span class="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
+						<CheckCircle2 class="h-4 w-4 text-brand" aria-hidden="true" />
 						Mapa, GPS y fotos
 					</span>
-					<span
-						class="inline-flex items-center gap-1 rounded-full border border-border bg-canvas px-2 py-0.5 text-[11px] font-medium text-ink-muted"
-					>
-						<Clock class="h-3 w-3" aria-hidden="true" />
-						Pendiente · F3
+					<span class="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand">
+						Disponible
 					</span>
 				</div>
 				<p class="mt-2 text-xs leading-relaxed text-ink-muted">
 					Captura georreferenciada con MapLibre, categorías configurables por proyecto y evidencias
 					fotográficas privadas.
 				</p>
-			</div>
+			</a>
 
 			<div class="rounded-xl border border-border bg-surface/70 p-4 sm:col-span-2 lg:col-span-3">
 				<div class="flex flex-wrap items-center justify-between gap-2">

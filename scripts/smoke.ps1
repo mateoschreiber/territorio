@@ -192,4 +192,70 @@ $delFac = Invoke-Api DELETE "/users/$facId" $null $adminSess
 if ($delFac.Status -ne 200 -or $delFac.Body.action -ne 'deactivated') { throw 'Expected SAVEPOINT deactivated' }
 if ((Invoke-Api GET "/projects/$projAId/forms" $null $facSess).Status -ne 401) { throw 'Expected 401 after deactivation' }
 Write-Output '[OK] Admin edit auditado y desactivación segura SAVEPOINT'
+
+# 8. Fase 3: Categorías Villa Cándida, puntos GeoJSON/bbox, fotos privadas y modo solo mapa
+$mtRes = Invoke-Api POST "/projects/$projAId/marker-types" @{ seed_default = $true } $adminSess
+if ($mtRes.Status -ne 201 -or $mtRes.Body.marker_types.Count -ne 10) {
+    throw "Expected 10 Villa Candida marker types, got $($mtRes.Body.marker_types.Count)"
+}
+$mtPlayground = ($mtRes.Body.marker_types | Where-Object { $_.slug -eq 'parque_infantil' }).id
+$mtGym = ($mtRes.Body.marker_types | Where-Object { $_.slug -eq 'gym' }).id
+
+$fac2Login = "fac2.$suffix"
+$fac2Create = Invoke-Api POST '/users' @{
+    login = $fac2Login; display_name = "Fac2 $suffix"; password = 'FacPassword!2026'; role = 'facilitator'; active = $true
+} $adminSess
+$null = Invoke-Api POST "/projects/$projAId/members" @{ user_id = $fac2Create.Body.id } $adminSess
+$fac2Body = @{ login = $fac2Login; password = 'FacPassword!2026' } | ConvertTo-Json -Compress
+$null = Invoke-WebRequest -Method POST -Uri "$base/auth/login" -Headers @{ Origin = $BaseUrl.TrimEnd('/') } -ContentType 'application/json; charset=utf-8' -Body $fac2Body -SessionVariable fac2Sess -UseBasicParsing
+
+$featId = [Guid]::NewGuid().ToString()
+$badManual = Invoke-Api PUT "/projects/$projAId/features/$featId" @{
+    marker_type_id = $mtPlayground; lon = -57.5759; lat = -25.2637; capture_method = 'manual'; accuracy_m = 12; comment = 'Inválido'
+} $fac2Sess
+if ($badManual.Status -ne 422) { throw "Expected 422 manual with accuracy_m, got $($badManual.Status)" }
+
+$featOk = Invoke-Api PUT "/projects/$projAId/features/$featId" @{
+    marker_type_id = $mtPlayground; lon = -57.5759; lat = -25.2637; capture_method = 'manual'; comment = 'Juego infantil propuesto'
+} $fac2Sess
+if ($featOk.Status -ne 200 -or $featOk.Body.geometry.coordinates[0] -ne -57.5759) { throw 'Feature PUT failed' }
+$mapSubId = $featOk.Body.properties.submission_id
+
+$inBbox = Invoke-Api GET "/projects/$projAId/features?bbox=-57.60,-25.28,-57.55,-25.24" $null $fac2Sess
+if ($inBbox.Status -ne 200 -or $inBbox.Body.features.Count -lt 1) { throw 'Expected feature inside bbox' }
+$outBbox = Invoke-Api GET "/projects/$projAId/features?bbox=-58.0,-26.0,-57.9,-25.9" $null $fac2Sess
+if ($outBbox.Status -ne 200 -or $outBbox.Body.features.Count -ne 0) { throw 'Expected 0 features outside bbox' }
+if ((Invoke-Api GET "/projects/$projBId/features" $null $fac2Sess).Status -ne 403) { throw 'Expected 403 cross-project features' }
+
+# Subida de foto PNG 1x1 válida vía multipart (PowerShell WebClient/HttpClient)
+$pngBytes = [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==')
+Add-Type -AssemblyName System.Net.Http
+$handler = New-Object System.Net.Http.HttpClientHandler
+$handler.CookieContainer = $fac2Sess.Cookies
+$http = New-Object System.Net.Http.HttpClient($handler)
+$http.DefaultRequestHeaders.Add('Origin', $BaseUrl.TrimEnd('/'))
+$mp = New-Object System.Net.Http.MultipartFormDataContent
+$fileContent = New-Object System.Net.Http.ByteArrayContent(,$pngBytes)
+$fileContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse('image/png')
+$mp.Add($fileContent, 'file', 'punto.png')
+$upResp = $http.PostAsync("$base/projects/$projAId/features/$featId/photos", $mp).Result
+if ([int]$upResp.StatusCode -ne 201) { throw "Photo upload failed: $($upResp.StatusCode)" }
+$uploadedFile = ($upResp.Content.ReadAsStringAsync().Result | ConvertFrom-Json)
+
+$thumbResp = $http.GetAsync("$base/files/$($uploadedFile.id)?variant=thumb").Result
+if ([int]$thumbResp.StatusCode -ne 200 -or $thumbResp.Content.Headers.ContentType.MediaType -ne 'image/jpeg') {
+    throw 'Expected 200 image/jpeg for private thumbnail'
+}
+$http.Dispose()
+$handler.Dispose()
+
+$anonFile = Invoke-Api GET "/files/$($uploadedFile.id)"
+if ($anonFile.Status -ne 401) { throw "Expected 401 for unauthenticated file access, got $($anonFile.Status)" }
+
+$delMt = Invoke-Api DELETE "/projects/$projAId/marker-types/$mtPlayground" $null $adminSess
+if ($delMt.Status -ne 200 -or $delMt.Body.action -ne 'deactivated') { throw 'Expected marker_type SAVEPOINT deactivated' }
+
+$finMap = Invoke-Api POST "/projects/$projAId/submissions/$mapSubId/finalize" @{ expected_revision = 1 } $fac2Sess
+if ($finMap.Status -ne 200 -or $finMap.Body.submission.status -ne 'finalized') { throw 'Map-only finalize failed' }
+Write-Output '[OK] Fase 3: 10 categorías, bbox GiST, foto privada JPEG/miniatura y finalización solo mapa'
 Write-Output 'SMOKE_ALL_PASSED'

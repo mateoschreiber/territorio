@@ -49,14 +49,12 @@
 	const navItems = $derived([
 		{ href: '/', label: 'Inicio', icon: Compass },
 		{ href: '/encuestas', label: 'Encuestas', icon: ClipboardList },
+		{ href: '/mapa', label: 'Mapa', icon: MapPin },
 		{ href: '/proyectos', label: 'Proyectos', icon: FolderKanban },
 		...(session.isAdmin ? [{ href: '/cuentas', label: 'Cuentas', icon: Users }] : [])
 	]);
 
-	const futureItems = [
-		{ label: 'Mapa y fotos', phase: 'F3', icon: MapPin },
-		{ label: 'Análisis y GIS', phase: 'F5', icon: BarChart3 }
-	];
+	const futureItems = [{ label: 'Análisis y GIS', phase: 'F5', icon: BarChart3 }];
 </script>
 
 {#if !session.initialized}
@@ -93,7 +91,7 @@
 					<img src="/icons/icon.svg" alt="" class="h-9 w-9 rounded-lg" />
 					<div class="min-w-0">
 						<span class="block text-base font-semibold tracking-tight text-ink">Territorio</span>
-						<span class="block text-xs text-ink-muted">Fase 2 · Encuestas</span>
+						<span class="block text-xs text-ink-muted">Fase 3 · Encuestas y mapa</span>
 					</div>
 				</a>
 			</div>

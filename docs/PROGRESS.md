@@ -1,13 +1,14 @@
 # Estado de implementación
 
-**Estado:** fases 0, 1 y 2 implementadas y verificadas localmente (puerta de aceptación F2 alcanzada + endurecimiento F1); fases 3 a 6 pendientes.
+**Estado:** fases 0, 1, 2 y 3 implementadas y verificadas localmente (puerta de aceptación F3 alcanzada); fases 4 a 6 pendientes.
 
 | Fase | Estado | Evidencia |
 |---|---|---|
 | 0 — Base | Completada (2026-12-02) | Monorepo, `Cargo.lock`, `package-lock.json`, migración PostGIS, Dockerfiles multi-stage, `compose.yaml`, Caddy, `/api/v1/health` y `/api/v1/ready` verificados. |
 | 1 — Esqueleto funcional | Completada y endurecida (2026-12-03) | Auth Argon2id + sesiones revocables, `PG*` connect options, rate limiter IP/cuenta acotado, CSRF estricto, advisory locks, `SAVEPOINT` en baja de usuarios, confirmaciones UI, `sw.js` con `/index.html`, manejo global de `401`. |
 | 2 — Encuestas | Completada (2026-12-03) | Migración `0002_surveys.sql`, constructor visual y publicación inmutable, plantilla Villa Cándida (17 ítems / 11 obligatorios), relevancia anónima/voluntaria, borradores Dexie/IndexedDB + servidor con revisión optimista (`409`), finalización validada y edición admin auditada. |
-| 3–6 | Pendiente | No iniciado (en espera de autorización tras revisión de puerta F2). |
+| 3 — Mapa y fotos | Completada (2026-12-03) | Migración `0003_map_photos.sql`, 10 categorías Villa Cándida con `SAVEPOINT`, `geo_features` GiST + `bbox` + clustering GeoJSON en `/mapa` (lazy `maplibre-gl`), GPS/manual/ajuste, fotos privadas JPEG sin EXIF (`2048px`/`320px`) en puntos e ítem 17, modos `map_only`/`survey_only`/`both`. |
+| 4–6 | Pendiente | No iniciado (en espera de autorización tras revisión de puerta F3). |
 
 ---
 
@@ -87,3 +88,22 @@
 
 ### Siguiente fase (requiere aprobación explícita)
 **Fase 3 — Mapa y fotos**: `marker_types`, `geo_features` (Point 4326 con GiST), `files`/`feature_files`/`response_files`, MapLibre GL JS con fuente GeoJSON/clustering y subida privada de fotografías (redimensionado, miniaturas, borrado EXIF).
+
+---
+
+## Registro de cierre — Fase 3: Mapa, GPS y fotografías privadas (2026-12-03)
+
+### Archivos añadidos o actualizados
+- Migración: `migrations/0003_map_photos.sql`.
+- Backend (`backend/`): `Cargo.toml`, `Cargo.lock`, `src/main.rs`, `src/modules/{mod,projects,submissions,map,files}.rs`.
+- Frontend (`apps/web/`): `package.json`, `package-lock.json`, `src/app.css`, `src/lib/{types,api}.ts`, `src/routes/{+layout,+page,encuestas/+page,encuestas/relevamiento/+page,mapa/+page}.svelte`.
+- Pruebas: `scripts/smoke.ps1`.
+
+### Comandos ejecutados y resultados reales
+1. `cargo fmt --manifest-path backend/Cargo.toml --check` y `cargo test --manifest-path backend/Cargo.toml --offline --locked` -> `0` advertencias; `7 passed; 0 failed` (incluye `wgs84_and_capture_metadata_validation` e `image_processing_resizes_and_strips_exif`).
+2. `npm --prefix apps/web run check && npm --prefix apps/web run build` -> `0 errors, 0 warnings`; `maplibre-gl` separado en su chunk diferido (`285.21 kB` gzip + CSS `10.05 kB` gzip) cargado únicamente en `/mapa`.
+3. `docker compose up --build -d` -> `0003_map_photos.sql` aplicada; `db` y `api` en estado `Healthy`.
+4. `powershell -ExecutionPolicy Bypass -File scripts\smoke.ps1` -> `SMOKE_ALL_PASSED` (seed 10 categorías Villa Cándida, validación manual/GPS, consulta `bbox`, aislamiento `403`, subida multipart PNG->JPEG sin EXIF y miniatura privada `200`/`401`, `SAVEPOINT` categoría, finalización `map_only`).
+
+### Siguiente fase (requiere aprobación explícita)
+**Fase 4 — Gestión y resiliencia**: clonación completa de configuración (formularios + categorías con IDs remapeados), cola offline de fotos pendientes en Dexie, panel de auditoría y filtros avanzados.
