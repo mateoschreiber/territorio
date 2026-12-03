@@ -55,39 +55,66 @@ pub struct LoginRateLimiter {
 
 impl LoginRateLimiter {
     const WINDOW: StdDuration = StdDuration::from_secs(15 * 60);
-    const MAX_FAILURES: usize = 10;
+    const MAX_ACCOUNT_FAILURES: usize = 10;
+    const MAX_IP_FAILURES: usize = 40;
+    const MAX_KEYS: usize = 5000;
 
-    pub fn check_allowed(&self, key: &str) -> Result<(), AppError> {
+    fn prune_and_cap(map: &mut HashMap<String, Vec<Instant>>, now: Instant) {
+        map.retain(|_, list| {
+            list.retain(|t| now.duration_since(*t) < Self::WINDOW);
+            !list.is_empty()
+        });
+        if map.len() >= Self::MAX_KEYS {
+            let mut by_latest: Vec<(String, Instant)> = map
+                .iter()
+                .filter_map(|(k, v)| v.last().map(|t| (k.clone(), *t)))
+                .collect();
+            by_latest.sort_by_key(|(_, t)| *t);
+            let remove_count = (map.len() - Self::MAX_KEYS + 1000).min(by_latest.len());
+            for (key, _) in by_latest.into_iter().take(remove_count) {
+                map.remove(&key);
+            }
+        }
+    }
+
+    pub fn check_allowed(&self, ip: &str, login: &str) -> Result<(), AppError> {
         let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        if let Some(list) = map.get_mut(key) {
-            list.retain(|t| now.duration_since(*t) < Self::WINDOW);
-            if list.len() >= Self::MAX_FAILURES {
-                return Err(AppError::too_many_requests(
-                    "Demasiados intentos fallidos. Espera unos minutos antes de reintentar.",
-                ));
+        let ip_key = format!("ip:{ip}");
+        let acct_key = format!("acct:{ip}:{login}");
+
+        for (key, limit) in [
+            (ip_key, Self::MAX_IP_FAILURES),
+            (acct_key, Self::MAX_ACCOUNT_FAILURES),
+        ] {
+            if let Some(list) = map.get_mut(&key) {
+                list.retain(|t| now.duration_since(*t) < Self::WINDOW);
+                if list.len() >= limit {
+                    return Err(AppError::too_many_requests(
+                        "Demasiados intentos fallidos. Espera unos minutos antes de reintentar.",
+                    ));
+                }
             }
         }
         Ok(())
     }
 
-    pub fn record_failure(&self, key: &str) {
+    pub fn record_failure(&self, ip: &str, login: &str) {
         let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        if map.len() > 1000 {
-            map.retain(|_, list| {
-                list.retain(|t| now.duration_since(*t) < Self::WINDOW);
-                !list.is_empty()
-            });
+        if map.len() >= Self::MAX_KEYS {
+            Self::prune_and_cap(&mut map, now);
         }
-        let entry = map.entry(key.to_string()).or_default();
-        entry.retain(|t| now.duration_since(*t) < Self::WINDOW);
-        entry.push(now);
+        for key in [format!("ip:{ip}"), format!("acct:{ip}:{login}")] {
+            let entry = map.entry(key).or_default();
+            entry.retain(|t| now.duration_since(*t) < Self::WINDOW);
+            entry.push(now);
+        }
     }
 
-    pub fn clear(&self, key: &str) {
+    pub fn clear_account(&self, ip: &str, login: &str) {
         let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(key);
+        map.remove(&format!("acct:{ip}:{login}"));
     }
 }
 
@@ -259,7 +286,12 @@ impl FromRequestParts<AppState> for AdminUser {
     }
 }
 
-fn origin_matches(origin: &str, allowed_origins: &[String], host_header: Option<&str>) -> bool {
+pub fn origin_matches(
+    origin: &str,
+    allowed_origins: &[String],
+    host_header: Option<&str>,
+    cookie_secure: bool,
+) -> bool {
     let normalized = origin.trim().trim_end_matches('/').to_lowercase();
     if allowed_origins
         .iter()
@@ -269,20 +301,26 @@ fn origin_matches(origin: &str, allowed_origins: &[String], host_header: Option<
     }
     if let Some(host) = host_header {
         let h = host.trim().to_lowercase();
-        if normalized == format!("http://{h}") || normalized == format!("https://{h}") {
+        if normalized == format!("https://{h}")
+            || (!cookie_secure && normalized == format!("http://{h}"))
+        {
             return true;
         }
     }
     false
 }
 
-fn extract_origin_from_referer(referer: &str) -> Option<String> {
+pub fn extract_origin_from_referer(referer: &str) -> Option<String> {
     let (scheme, rest) = referer.split_once("://")?;
+    let scheme_lower = scheme.trim().to_ascii_lowercase();
+    if !matches!(scheme_lower.as_str(), "http" | "https") {
+        return None;
+    }
     let host_port = rest.split('/').next()?;
     if host_port.is_empty() {
         return None;
     }
-    Some(format!("{scheme}://{host_port}"))
+    Some(format!("{scheme_lower}://{host_port}"))
 }
 
 pub async fn csrf_origin_guard(
@@ -307,14 +345,25 @@ pub async fn csrf_origin_guard(
 
     let host = headers.get(HOST).and_then(|v| v.to_str().ok());
     if let Some(origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
-        if !origin_matches(origin, &state.config.allowed_origins, host) {
+        if !origin_matches(
+            origin,
+            &state.config.allowed_origins,
+            host,
+            state.config.cookie_secure,
+        ) {
             return Err(AppError::forbidden("Origen no autorizado."));
         }
     } else if let Some(referer) = headers.get(REFERER).and_then(|v| v.to_str().ok()) {
-        if let Some(ref_origin) = extract_origin_from_referer(referer) {
-            if !origin_matches(&ref_origin, &state.config.allowed_origins, host) {
-                return Err(AppError::forbidden("Referrer no autorizado."));
-            }
+        let Some(ref_origin) = extract_origin_from_referer(referer) else {
+            return Err(AppError::forbidden("Referrer inválido."));
+        };
+        if !origin_matches(
+            &ref_origin,
+            &state.config.allowed_origins,
+            host,
+            state.config.cookie_secure,
+        ) {
+            return Err(AppError::forbidden("Referrer no autorizado."));
         }
     }
 
@@ -358,11 +407,13 @@ pub async fn login(
     let client_ip = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.rsplit(',').next())
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "direct".to_string());
-    let rate_key = format!("{client_ip}:{normalized_login}");
-    state.rate_limiter.check_allowed(&rate_key)?;
+    state
+        .rate_limiter
+        .check_allowed(&client_ip, &normalized_login)?;
 
     let maybe_user = sqlx::query_as::<_, LoginUserRow>(
         r#"
@@ -391,15 +442,30 @@ pub async fn login(
     };
 
     let Some(user) = valid_user else {
-        state.rate_limiter.record_failure(&rate_key);
+        state
+            .rate_limiter
+            .record_failure(&client_ip, &normalized_login);
         return Err(AppError::unauthorized("Credenciales inválidas."));
     };
 
-    state.rate_limiter.clear(&rate_key);
+    state
+        .rate_limiter
+        .clear_account(&client_ip, &normalized_login);
 
     let (raw_token, token_hash) = generate_session_token();
     let ttl_secs = state.config.session_ttl_hours * 3600;
     let expires_at = Utc::now() + Duration::seconds(ttl_secs);
+
+    sqlx::query(
+        r#"
+        DELETE FROM sessions
+        WHERE expires_at < now() - interval '7 days'
+           OR (user_id = $1 AND expires_at < now())
+        "#,
+    )
+    .bind(user.id)
+    .execute(&state.pool)
+    .await?;
 
     sqlx::query(
         r#"
@@ -499,7 +565,12 @@ pub async fn bootstrap_admin(pool: &PgPool) -> Result<(), String> {
         .await
         .map_err(|e| format!("Error iniciando transacción: {e}"))?;
 
-    // Re-check inside transaction to avoid concurrent double-bootstrap.
+    sqlx::query("SELECT pg_advisory_xact_lock(7372401)")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Error adquiriendo bloqueo de bootstrap: {e}"))?;
+
+    // Re-check inside serialized advisory lock to avoid concurrent double-bootstrap.
     let recheck: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM users WHERE role = 'admin' AND active = TRUE)",
     )

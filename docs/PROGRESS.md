@@ -1,12 +1,13 @@
 # Estado de implementación
 
-**Estado:** fases 0 y 1 implementadas y verificadas localmente (puerta de aceptación alcanzada); fases 2 a 6 pendientes.
+**Estado:** fases 0, 1 y 2 implementadas y verificadas localmente (puerta de aceptación F2 alcanzada + endurecimiento F1); fases 3 a 6 pendientes.
 
 | Fase | Estado | Evidencia |
 |---|---|---|
 | 0 — Base | Completada (2026-12-02) | Monorepo, `Cargo.lock`, `package-lock.json`, migración PostGIS, Dockerfiles multi-stage, `compose.yaml`, Caddy, `/api/v1/health` y `/api/v1/ready` verificados. |
-| 1 — Esqueleto funcional | Completada (2026-12-02) | Auth Argon2id + sesiones revocables, bootstrap admin idempotente, CRUD cuentas exclusivo admin, proyectos CRUD/archivo/clonación básica/membresías, SPA PWA responsive verificado en build y API (inspección visual en Chrome pendiente por falta de Chrome DevTools remoto). |
-| 2–6 | Pendiente | No iniciado (en espera de autorización tras revisión de puerta F0–F1). |
+| 1 — Esqueleto funcional | Completada y endurecida (2026-12-03) | Auth Argon2id + sesiones revocables, `PG*` connect options, rate limiter IP/cuenta acotado, CSRF estricto, advisory locks, `SAVEPOINT` en baja de usuarios, confirmaciones UI, `sw.js` con `/index.html`, manejo global de `401`. |
+| 2 — Encuestas | Completada (2026-12-03) | Migración `0002_surveys.sql`, constructor visual y publicación inmutable, plantilla Villa Cándida (17 ítems / 11 obligatorios), relevancia anónima/voluntaria, borradores Dexie/IndexedDB + servidor con revisión optimista (`409`), finalización validada y edición admin auditada. |
+| 3–6 | Pendiente | No iniciado (en espera de autorización tras revisión de puerta F2). |
 
 ---
 
@@ -59,3 +60,29 @@
 
 ### Siguiente fase (requiere aprobación explícita)
 **Fase 2 — Encuestas**: migraciones de `forms`, `form_versions`, `submissions`, `respondent_data` y `survey_responses`; constructor visual, publicación inmutable, plantilla editable de referencia (Villa Cándida), modalidad anónima/voluntaria, borradores locales (Dexie/IndexedDB) y en servidor.
+
+---
+
+## Registro de cierre — Endurecimiento F1 y Fase 2 (2026-12-03)
+
+### Archivos añadidos o actualizados
+- Infraestructura y DB: `compose.yaml`, `.env.example`, `migrations/0002_surveys.sql`.
+- Backend (`backend/src/`): `config.rs`, `db.rs`, `error.rs`, `main.rs`, `modules/{mod,auth,users,projects,forms,submissions}.rs`.
+- Frontend (`apps/web/`): `package.json`, `package-lock.json`, `static/sw.js`, `src/lib/{types,api,session.svelte,drafts,form-eval}.ts`, `src/routes/{+layout,+page,login/+page,proyectos/+page,cuentas/+page,encuestas/+page,encuestas/relevamiento/+page}.svelte`.
+
+### Comandos ejecutados y resultados reales
+1. `cargo fmt --manifest-path backend/Cargo.toml --check` y `cargo test --manifest-path backend/Cargo.toml --offline --locked` -> `0` advertencias; `test result: ok. 5 passed; 0 failed` (`password_hash_and_verify_roundtrip`, `login_and_password_validation_rules`, `session_token_rate_limiter_and_csrf_rules`, `project_config_merge_and_validation`, `villa_candida_template_and_conditional_answers`).
+2. `npm --prefix apps/web uninstall lucide-svelte && npm --prefix apps/web install -D dexie@^4.4.7 @lucide/svelte` -> instalado sin conflictos.
+3. `npm --prefix apps/web run check && npm --prefix apps/web run build` -> `svelte-check found 0 errors and 0 warnings`; build estático generado en `apps/web/build`.
+4. `docker compose up --build -d` (con `POSTGRES_PASSWORD` conteniendo `#` y `?` en `.env` local) + `bootstrap-admin` -> contenedores `db`, `api` (`Healthy`) y `web` operativos; migración `0002_surveys.sql` aplicada.
+5. Smoke test end-to-end contra `http://localhost:8080` (`SMOKE_F2_ALL_PASSED`):
+   - `/api/v1/health` -> `200`, `/api/v1/ready` -> `200` (PostGIS 3.5), `/sw.js` incluye `/index.html`.
+   - `POST` con `Referer: invalid-referer` -> `403`.
+   - Plantilla Villa Cándida creada (17 ítems), `v1` publicada -> `PATCH` sobre `v1` -> `409 immutable_form_version`; creación de `v2` borrador -> `201`.
+   - Facilitador en Proyecto A: `PUT` borrador -> `rev 1` y `rev 2`, revisión obsoleta -> `409 revision_conflict`, `finalize` incompleto -> `422`, `finalize` con 11 obligatorios y opción `Otros` -> `200 finalized`, edición posterior -> `409`, acceso a Proyecto B -> `403`.
+   - Admin `PATCH /admin-edit` sin motivo -> `422`, con motivo -> `200 reviewed`.
+   - `DELETE /api/v1/users/{fac}` con `submissions` referenciados -> `SAVEPOINT` devuelve `action: "deactivated"` y revoca sesión (`401`).
+6. `docker compose restart` + consulta `psql` -> `submissions` (`reviewed: 1`) y `audit_events` (`10` tipos de evento) persistidos.
+
+### Siguiente fase (requiere aprobación explícita)
+**Fase 3 — Mapa y fotos**: `marker_types`, `geo_features` (Point 4326 con GiST), `files`/`feature_files`/`response_files`, MapLibre GL JS con fuente GeoJSON/clustering y subida privada de fotografías (redimensionado, miniaturas, borrado EXIF).

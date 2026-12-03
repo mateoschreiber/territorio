@@ -9,7 +9,7 @@
 		ShieldAlert,
 		AlertCircle,
 		CheckCircle2
-	} from 'lucide-svelte';
+	} from '@lucide/svelte';
 	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
 	import { formatDate, roleLabel } from '$lib/format';
@@ -39,6 +39,7 @@
 	// Reset password form
 	let resetUser = $state<UserDto | null>(null);
 	let resetPassword = $state('');
+	let confirmRemoveUserId = $state<string | null>(null);
 
 	onMount(() => {
 		if (session.isAdmin) {
@@ -117,6 +118,15 @@
 				active: editActive
 			});
 			editingUser = null;
+			if (updated.id === session.user?.id) {
+				session.user = {
+					id: updated.id,
+					login: updated.login,
+					display_name: updated.display_name,
+					role: updated.role,
+					active: updated.active
+				};
+			}
 			successMessage = `Cuenta «@${updated.login}» actualizada.`;
 			await loadUsers();
 		} catch (err) {
@@ -158,6 +168,7 @@
 		busy = true;
 		try {
 			const res = await api.users.remove(user.id);
+			confirmRemoveUserId = null;
 			successMessage = res.message;
 			await loadUsers();
 		} catch (err) {
@@ -554,15 +565,33 @@
 								<span>Clave</span>
 							</button>
 							{#if u.id !== session.user?.id}
-								<button
-									type="button"
-									disabled={busy}
-									onclick={() => handleRemoveOrDeactivate(u)}
-									class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-danger-border bg-danger-soft px-3 text-xs font-medium text-danger"
-								>
-									<UserX class="h-3.5 w-3.5" aria-hidden="true" />
-									<span>Desactivar / Eliminar</span>
-								</button>
+								{#if confirmRemoveUserId === u.id}
+									<button
+										type="button"
+										disabled={busy}
+										onclick={() => handleRemoveOrDeactivate(u)}
+										class="touch-target rounded-lg bg-danger px-3 text-xs font-semibold text-white"
+									>
+										Confirmar baja
+									</button>
+									<button
+										type="button"
+										onclick={() => (confirmRemoveUserId = null)}
+										class="touch-target rounded-lg border border-border bg-canvas px-2.5 text-xs text-ink"
+									>
+										Cancelar
+									</button>
+								{:else}
+									<button
+										type="button"
+										disabled={busy}
+										onclick={() => (confirmRemoveUserId = u.id)}
+										class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-danger-border bg-danger-soft px-3 text-xs font-medium text-danger"
+									>
+										<UserX class="h-3.5 w-3.5" aria-hidden="true" />
+										<span>Desactivar / Eliminar</span>
+									</button>
+								{/if}
 							{/if}
 						</div>
 					</article>
@@ -617,15 +646,33 @@
 											<span>Clave</span>
 										</button>
 										{#if u.id !== session.user?.id}
-											<button
-												type="button"
-												disabled={busy}
-												onclick={() => handleRemoveOrDeactivate(u)}
-												class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-danger-border bg-danger-soft px-3 text-xs font-medium text-danger hover:bg-danger hover:text-white"
-											>
-												<UserX class="h-3.5 w-3.5" aria-hidden="true" />
-												<span>Baja</span>
-											</button>
+											{#if confirmRemoveUserId === u.id}
+												<button
+													type="button"
+													disabled={busy}
+													onclick={() => handleRemoveOrDeactivate(u)}
+													class="touch-target rounded-lg bg-danger px-3 text-xs font-semibold text-white hover:bg-danger-hover"
+												>
+													Confirmar
+												</button>
+												<button
+													type="button"
+													onclick={() => (confirmRemoveUserId = null)}
+													class="touch-target rounded-lg border border-border bg-canvas px-2.5 text-xs text-ink"
+												>
+													Cancelar
+												</button>
+											{:else}
+												<button
+													type="button"
+													disabled={busy}
+													onclick={() => (confirmRemoveUserId = u.id)}
+													class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-danger-border bg-danger-soft px-3 text-xs font-medium text-danger hover:bg-danger hover:text-white"
+												>
+													<UserX class="h-3.5 w-3.5" aria-hidden="true" />
+													<span>Baja</span>
+												</button>
+											{/if}
 										{/if}
 									</div>
 								</td>

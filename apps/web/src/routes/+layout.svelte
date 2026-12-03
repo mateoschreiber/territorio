@@ -12,7 +12,7 @@
 		MapPin,
 		BarChart3,
 		ChevronDown
-	} from 'lucide-svelte';
+	} from '@lucide/svelte';
 	import { session } from '$lib/session.svelte';
 	import { roleLabel } from '$lib/format';
 
@@ -48,12 +48,12 @@
 	const isLoginPage = $derived(page.url.pathname === '/login');
 	const navItems = $derived([
 		{ href: '/', label: 'Inicio', icon: Compass },
+		{ href: '/encuestas', label: 'Encuestas', icon: ClipboardList },
 		{ href: '/proyectos', label: 'Proyectos', icon: FolderKanban },
 		...(session.isAdmin ? [{ href: '/cuentas', label: 'Cuentas', icon: Users }] : [])
 	]);
 
 	const futureItems = [
-		{ label: 'Encuestas', phase: 'F2', icon: ClipboardList },
 		{ label: 'Mapa y fotos', phase: 'F3', icon: MapPin },
 		{ label: 'Análisis y GIS', phase: 'F5', icon: BarChart3 }
 	];
@@ -68,8 +68,12 @@
 			<p class="text-sm font-medium text-ink-muted">Verificando sesión…</p>
 		</div>
 	</div>
-{:else if isLoginPage || !session.user}
+{:else if isLoginPage}
 	{@render children()}
+{:else if !session.user}
+	<div class="flex min-h-dvh items-center justify-center bg-canvas px-4">
+		<p class="text-sm font-medium text-ink-muted">Redirigiendo al acceso…</p>
+	</div>
 {:else}
 	<a
 		href="#contenido-principal"
@@ -89,7 +93,7 @@
 					<img src="/icons/icon.svg" alt="" class="h-9 w-9 rounded-lg" />
 					<div class="min-w-0">
 						<span class="block text-base font-semibold tracking-tight text-ink">Territorio</span>
-						<span class="block text-xs text-ink-muted">Fase 1 · Base operativa</span>
+						<span class="block text-xs text-ink-muted">Fase 2 · Encuestas</span>
 					</div>
 				</a>
 			</div>

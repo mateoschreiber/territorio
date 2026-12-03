@@ -1,0 +1,930 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import {
+		ArrowLeft,
+		ArrowRight,
+		CheckCircle2,
+		AlertCircle,
+		Cloud,
+		CloudOff,
+		RefreshCw,
+		ShieldCheck,
+		Pencil
+	} from '@lucide/svelte';
+	import { api, ApiClientError } from '$lib/api';
+	import { session } from '$lib/session.svelte';
+	import {
+		deleteLocalDraft,
+		getLocalDraft,
+		markDraftSynced,
+		saveLocalDraft,
+		syncStateLabel,
+		type DraftSyncState
+	} from '$lib/drafts';
+	import { findMissingRequired, isQuestionVisible } from '$lib/form-eval';
+	import type {
+		FormQuestion,
+		FormSchema,
+		SubmissionParticipationMode,
+		SubmissionStatus,
+		VoluntaryData
+	} from '$lib/types';
+
+	let submissionId = $derived(page.url.searchParams.get('id') ?? '');
+	let initialFvId = $derived(page.url.searchParams.get('fv') ?? '');
+	let isNewParam = $derived(page.url.searchParams.get('new') === '1');
+
+	let loading = $state(true);
+	let busy = $state(false);
+	let errorMessage = $state('');
+	let successMessage = $state('');
+
+	let formId = $state('');
+	let formTitle = $state('');
+	let formVersionId = $state('');
+	let versionNumber = $state(1);
+	let schema = $state<FormSchema>({ sections: [] });
+
+	let status = $state<SubmissionStatus>('draft');
+	let serverRevision = $state<number | null>(null);
+	let syncState = $state<DraftSyncState>('local');
+	let conflictServerRevision = $state<number | null>(null);
+
+	let participationMode = $state<SubmissionParticipationMode>('anonymous');
+	let voluntaryData = $state<VoluntaryData>({});
+	let answers = $state<Record<string, unknown>>({});
+
+	let currentStep = $state(0); // 0..sections.length-1, sections.length = resumen
+	let confirmAnonymousSwitch = $state(false);
+
+	// Admin edit state
+	let adminEditOpen = $state(false);
+	let adminReason = $state('');
+	let adminTargetStatus = $state<'reviewed' | 'finalized' | 'archived'>('reviewed');
+
+	let syncTimer: ReturnType<typeof setTimeout> | null = null;
+
+	onMount(() => {
+		initSubmission();
+
+		const handleOnlineOrFocus = () => {
+			if (status === 'draft' && (syncState === 'pending' || syncState === 'error' || syncState === 'local')) {
+				syncDraftToServer();
+			}
+		};
+		const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+			if (status === 'draft' && syncState !== 'synced') {
+				e.preventDefault();
+			}
+		};
+
+		window.addEventListener('online', handleOnlineOrFocus);
+		document.addEventListener('visibilitychange', handleOnlineOrFocus);
+		window.addEventListener('beforeunload', handleBeforeUnload);
+
+		return () => {
+			if (syncTimer) clearTimeout(syncTimer);
+			window.removeEventListener('online', handleOnlineOrFocus);
+			document.removeEventListener('visibilitychange', handleOnlineOrFocus);
+			window.removeEventListener('beforeunload', handleBeforeUnload);
+		};
+	});
+
+	async function initSubmission() {
+		const pid = session.activeProjectId;
+		const uid = session.user?.id;
+		if (!pid || !uid || !submissionId) {
+			errorMessage = 'Faltan datos de proyecto o identificador de relevamiento.';
+			loading = false;
+			return;
+		}
+
+		loading = true;
+		errorMessage = '';
+
+		try {
+			const local = await getLocalDraft(submissionId, uid);
+			if (local && (isNewParam || local.syncState !== 'synced')) {
+				formId = local.formId;
+				formTitle = local.formTitle;
+				formVersionId = local.formVersionId;
+				versionNumber = local.versionNumber;
+				schema = local.schema;
+				participationMode = local.participationMode;
+				voluntaryData = { ...local.voluntaryData };
+				answers = { ...local.answers };
+				serverRevision = local.serverRevision;
+				syncState = local.syncState;
+				conflictServerRevision = local.conflictRevision;
+				loading = false;
+				return;
+			}
+
+			if (isNewParam && initialFvId) {
+				const formsRes = await api.forms.list(pid);
+				const matchForm = formsRes.forms.find((f) => f.published_version?.id === initialFvId);
+				if (!matchForm) {
+					errorMessage = 'No se encontró la versión publicada seleccionada.';
+					loading = false;
+					return;
+				}
+				const detail = await api.forms.get(pid, matchForm.id);
+				const ver = detail.versions.find((v) => v.id === initialFvId);
+				if (!ver) {
+					errorMessage = 'No se encontró la definición del formulario.';
+					loading = false;
+					return;
+				}
+				formId = detail.form.id;
+				formTitle = detail.form.title;
+				formVersionId = ver.id;
+				versionNumber = ver.version_number;
+				schema = ver.schema_json;
+				status = 'draft';
+				syncState = 'local';
+				await persistLocally('local');
+				loading = false;
+				return;
+			}
+
+			const remote = await api.submissions.get(pid, submissionId);
+			formId = remote.form_version.form_id;
+			formTitle = remote.form_version.form_title;
+			formVersionId = remote.form_version.id;
+			versionNumber = remote.form_version.version_number;
+			schema = remote.form_version.schema_json;
+			status = remote.submission.status;
+			serverRevision = remote.submission.revision;
+			participationMode = remote.submission.participation_mode;
+			voluntaryData = remote.voluntary_data ? { ...remote.voluntary_data } : {};
+			answers = { ...remote.survey_response.answers };
+			syncState = 'synced';
+			if (status === 'finalized' || status === 'reviewed') {
+				currentStep = schema.sections.length;
+			}
+		} catch (err) {
+			errorMessage =
+				err instanceof ApiClientError ? err.message : 'No se pudo cargar el relevamiento.';
+		} finally {
+			loading = false;
+		}
+	}
+
+	async function persistLocally(nextState: DraftSyncState, errText: string | null = null) {
+		if (!session.user || !session.activeProjectId || status !== 'draft') return;
+		syncState = nextState;
+		await saveLocalDraft({
+			id: submissionId,
+			userId: session.user.id,
+			projectId: session.activeProjectId,
+			formId,
+			formTitle,
+			formVersionId,
+			versionNumber,
+			schema,
+			participationMode,
+			voluntaryData,
+			answers,
+			serverRevision,
+			syncState: nextState,
+			lastError: errText,
+			conflictRevision: conflictServerRevision,
+			updatedAt: new Date().toISOString()
+		});
+	}
+
+	function scheduleSync() {
+		if (status !== 'draft') return;
+		persistLocally('pending');
+		if (syncTimer) clearTimeout(syncTimer);
+		syncTimer = setTimeout(() => {
+			syncDraftToServer();
+		}, 1200);
+	}
+
+	async function syncDraftToServer(): Promise<boolean> {
+		if (!session.activeProjectId || status !== 'draft' || !formVersionId) return false;
+		try {
+			const res = await api.submissions.upsert(session.activeProjectId, submissionId, {
+				form_version_id: formVersionId,
+				participation_mode: participationMode,
+				started: true,
+				answers,
+				voluntary_data: participationMode === 'voluntary' ? voluntaryData : null,
+				expected_revision: serverRevision ?? undefined
+			});
+			serverRevision = res.submission.revision;
+			conflictServerRevision = null;
+			syncState = 'synced';
+			await markDraftSynced(submissionId, res.submission.revision, false);
+			return true;
+		} catch (err) {
+			if (err instanceof ApiClientError && err.status === 409) {
+				const srvRev =
+					typeof err.details?.current_revision === 'number'
+						? err.details.current_revision
+						: null;
+				conflictServerRevision = srvRev;
+				await persistLocally('conflict', err.message);
+			} else {
+				const msg = err instanceof ApiClientError ? err.message : 'Sin conexión';
+				await persistLocally('error', msg);
+			}
+			return false;
+		}
+	}
+
+	async function resolveConflictOverwrite() {
+		if (conflictServerRevision === null) return;
+		serverRevision = conflictServerRevision;
+		conflictServerRevision = null;
+		await syncDraftToServer();
+	}
+
+	async function resolveConflictReloadServer() {
+		if (!session.activeProjectId) return;
+		await deleteLocalDraft(submissionId);
+		await initSubmission();
+	}
+
+	function setParticipationMode(next: SubmissionParticipationMode) {
+		if (next === participationMode) return;
+		const hasVoluntary =
+			Boolean(voluntaryData.nombre_o_alias?.trim()) ||
+			Boolean(voluntaryData.contacto?.trim()) ||
+			Boolean(voluntaryData.referencia_barrial?.trim());
+		if (next === 'anonymous' && hasVoluntary && !confirmAnonymousSwitch) {
+			confirmAnonymousSwitch = true;
+			return;
+		}
+		confirmAnonymousSwitch = false;
+		participationMode = next;
+		if (next === 'anonymous') {
+			voluntaryData = {};
+		}
+		scheduleSync();
+	}
+
+	function toggleMultiOption(qId: string, optId: string) {
+		const prev = Array.isArray(answers[qId]) ? [...(answers[qId] as string[])] : [];
+		const idx = prev.indexOf(optId);
+		if (idx >= 0) {
+			prev.splice(idx, 1);
+		} else {
+			prev.push(optId);
+		}
+		answers = { ...answers, [qId]: prev };
+		scheduleSync();
+	}
+
+	function setAnswer(qId: string, val: unknown) {
+		answers = { ...answers, [qId]: val };
+		scheduleSync();
+	}
+
+	const missingRequired = $derived(findMissingRequired(schema, answers));
+	const isSummaryStep = $derived(currentStep >= schema.sections.length);
+	const currentSection = $derived(schema.sections[currentStep] ?? null);
+
+	async function handleFinalize() {
+		if (!session.activeProjectId) return;
+		errorMessage = '';
+		successMessage = '';
+		if (missingRequired.length > 0) {
+			errorMessage = `Faltan ${missingRequired.length} pregunta(s) obligatoria(s) por completar.`;
+			return;
+		}
+		busy = true;
+		try {
+			if (syncState !== 'synced' || serverRevision === null) {
+				const ok = await syncDraftToServer();
+				if (!ok || serverRevision === null) {
+					errorMessage = 'No se pudo sincronizar el borrador antes de finalizar.';
+					return;
+				}
+			}
+			const res = await api.submissions.finalize(
+				session.activeProjectId,
+				submissionId,
+				serverRevision
+			);
+			await deleteLocalDraft(submissionId);
+			status = res.submission.status;
+			serverRevision = res.submission.revision;
+			syncState = 'synced';
+			successMessage = 'Relevamiento finalizado y guardado en el servidor.';
+		} catch (err) {
+			errorMessage =
+				err instanceof ApiClientError ? err.message : 'No se pudo finalizar el relevamiento.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleAdminEdit(event: SubmitEvent) {
+		event.preventDefault();
+		if (!session.activeProjectId) return;
+		errorMessage = '';
+		successMessage = '';
+		busy = true;
+		try {
+			const res = await api.submissions.adminEdit(session.activeProjectId, submissionId, {
+				answers,
+				reason: adminReason,
+				status: adminTargetStatus,
+				expected_revision: serverRevision ?? undefined
+			});
+			status = res.submission.status;
+			serverRevision = res.submission.revision;
+			answers = { ...res.survey_response.answers };
+			adminEditOpen = false;
+			adminReason = '';
+			successMessage = 'Corrección administrativa guardada y registrada en auditoría.';
+		} catch (err) {
+			errorMessage =
+				err instanceof ApiClientError ? err.message : 'No se pudo guardar la corrección.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	function isReadOnly(q: FormQuestion): boolean {
+		void q;
+		return status !== 'draft' && !adminEditOpen;
+	}
+</script>
+
+<svelte:head>
+	<title>Relevamiento · Territorio</title>
+</svelte:head>
+
+{#if loading}
+	<div class="rounded-xl border border-border bg-surface p-6 text-sm text-ink-muted">
+		Cargando encuesta…
+	</div>
+{:else}
+	<div class="space-y-5">
+		<div class="flex flex-wrap items-center justify-between gap-3">
+			<button
+				type="button"
+				onclick={() => goto('/encuestas')}
+				class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-subtle"
+			>
+				<ArrowLeft class="h-4 w-4" aria-hidden="true" />
+				<span>Volver a encuestas</span>
+			</button>
+
+			{#if status === 'draft'}
+				<div class="flex items-center gap-2">
+					<span class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-ink-muted">
+						{#if syncState === 'synced'}
+							<Cloud class="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+						{:else}
+							<CloudOff class="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+						{/if}
+						<span>
+							{syncStateLabel(syncState)}
+							{#if serverRevision !== null}· rev {serverRevision}{/if}
+						</span>
+					</span>
+					<button
+						type="button"
+						onclick={() => syncDraftToServer()}
+						aria-label="Sincronizar ahora"
+						class="touch-target inline-flex items-center justify-center rounded-lg border border-border bg-surface px-2.5 text-ink hover:bg-surface-subtle"
+					>
+						<RefreshCw class="h-4 w-4" aria-hidden="true" />
+					</button>
+				</div>
+			{:else}
+				<span class="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3 py-1 text-xs font-semibold text-brand">
+					<ShieldCheck class="h-3.5 w-3.5" aria-hidden="true" />
+					<span>Estado: {status} · rev {serverRevision}</span>
+				</span>
+			{/if}
+		</div>
+
+		{#if errorMessage}
+			<div
+				role="alert"
+				class="flex items-start gap-2.5 rounded-lg border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger"
+			>
+				<AlertCircle class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+				<span>{errorMessage}</span>
+			</div>
+		{/if}
+
+		{#if successMessage}
+			<div
+				role="status"
+				class="flex items-start gap-2.5 rounded-lg border border-brand-border bg-brand-soft px-4 py-3 text-sm text-brand"
+			>
+				<CheckCircle2 class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+				<span>{successMessage}</span>
+			</div>
+		{/if}
+
+		{#if syncState === 'conflict'}
+			<div role="alert" class="rounded-xl border border-danger-border bg-danger-soft p-4 text-sm text-danger">
+				<p class="font-semibold">Conflicto de revisión (409)</p>
+				<p class="mt-1 text-xs">
+					El servidor tiene la revisión {conflictServerRevision ?? 'más reciente'}. Tu borrador local sigue intacto en este dispositivo.
+				</p>
+				<div class="mt-3 flex flex-wrap gap-2">
+					<button
+						type="button"
+						onclick={resolveConflictReloadServer}
+						class="touch-target rounded-lg border border-danger-border bg-surface px-3 text-xs font-semibold text-danger"
+					>
+						Cargar del servidor
+					</button>
+					<button
+						type="button"
+						onclick={resolveConflictOverwrite}
+						class="touch-target rounded-lg bg-danger px-3 text-xs font-semibold text-white"
+					>
+						Sobrescribir con mis cambios
+					</button>
+				</div>
+			</div>
+		{/if}
+
+		<header class="rounded-xl border border-border bg-surface p-4 sm:p-5">
+			<h1 class="text-lg font-semibold text-ink">{formTitle} (v{versionNumber})</h1>
+			{#if schema.sections.length > 0}
+				<div class="mt-3">
+					<div class="mb-1.5 flex justify-between text-xs text-ink-muted">
+						<span>
+							{isSummaryStep
+								? 'Resumen y cierre'
+								: `Sección ${currentStep + 1} de ${schema.sections.length}: ${currentSection?.title}`}
+						</span>
+						<span>
+							{Math.round(((Math.min(currentStep, schema.sections.length)) / schema.sections.length) * 100)}%
+						</span>
+					</div>
+					<div class="h-2 overflow-hidden rounded-full bg-surface-subtle">
+						<div
+							class="h-full bg-brand transition-all"
+							style="width: {((Math.min(currentStep, schema.sections.length)) / schema.sections.length) * 100}%"
+						></div>
+					</div>
+				</div>
+			{/if}
+		</header>
+
+		{#if status === 'draft' && currentStep === 0}
+			<section class="rounded-xl border border-border bg-surface p-4 sm:p-5">
+				<h2 class="text-sm font-semibold text-ink">Modalidad de participación</h2>
+				<div class="mt-2.5 flex flex-wrap gap-2">
+					<button
+						type="button"
+						onclick={() => setParticipationMode('anonymous')}
+						class="touch-target rounded-lg border px-3.5 text-xs font-semibold {participationMode === 'anonymous'
+							? 'border-brand bg-brand-soft text-brand'
+							: 'border-border bg-canvas text-ink-muted'}"
+					>
+						Anónima (recomendada)
+					</button>
+					{#if session.activeProject?.config?.allow_anonymous !== false || participationMode === 'voluntary'}
+						<button
+							type="button"
+							onclick={() => setParticipationMode('voluntary')}
+							class="touch-target rounded-lg border px-3.5 text-xs font-semibold {participationMode === 'voluntary'
+								? 'border-brand bg-brand-soft text-brand'
+								: 'border-border bg-canvas text-ink-muted'}"
+						>
+							Con datos voluntarios
+						</button>
+					{/if}
+				</div>
+
+				{#if confirmAnonymousSwitch}
+					<div class="mt-3 rounded-lg border border-accent bg-accent-soft p-3 text-xs text-accent">
+						<p>Cambiar a modalidad anónima eliminará los datos voluntarios ingresados en este borrador.</p>
+						<div class="mt-2 flex gap-2">
+							<button
+								type="button"
+								onclick={() => setParticipationMode('anonymous')}
+								class="rounded bg-accent px-3 py-1 font-semibold text-white"
+							>
+								Confirmar cambio
+							</button>
+							<button
+								type="button"
+								onclick={() => (confirmAnonymousSwitch = false)}
+								class="rounded border border-border bg-surface px-3 py-1 text-ink"
+							>
+								Mantener voluntaria
+							</button>
+						</div>
+					</div>
+				{/if}
+
+				{#if participationMode === 'voluntary'}
+					<div class="mt-4 grid gap-3 border-t border-border pt-3 sm:grid-cols-3">
+						<div>
+							<label for="vol-nombre" class="mb-1 block text-xs font-medium text-ink">
+								Nombre o alias (opcional)
+							</label>
+							<input
+								id="vol-nombre"
+								type="text"
+								bind:value={voluntaryData.nombre_o_alias}
+								oninput={scheduleSync}
+								maxlength="200"
+								class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
+							/>
+						</div>
+						<div>
+							<label for="vol-contacto" class="mb-1 block text-xs font-medium text-ink">
+								Contacto (opcional)
+							</label>
+							<input
+								id="vol-contacto"
+								type="text"
+								bind:value={voluntaryData.contacto}
+								oninput={scheduleSync}
+								maxlength="200"
+								class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
+							/>
+						</div>
+						<div>
+							<label for="vol-ref" class="mb-1 block text-xs font-medium text-ink">
+								Referencia barrial (opcional)
+							</label>
+							<input
+								id="vol-ref"
+								type="text"
+								bind:value={voluntaryData.referencia_barrial}
+								oninput={scheduleSync}
+								maxlength="200"
+								class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
+							/>
+						</div>
+					</div>
+				{/if}
+			</section>
+		{/if}
+
+		<!-- Sección actual o Resumen -->
+		{#if !isSummaryStep && currentSection}
+			<section class="space-y-4 rounded-xl border border-border bg-surface p-4 sm:p-6">
+				<h2 class="text-base font-semibold text-ink">{currentSection.title}</h2>
+				{#each currentSection.questions as q (q.id)}
+					{#if isQuestionVisible(q, answers)}
+						<div class="space-y-2 border-t border-border pt-4 first:border-t-0 first:pt-0">
+							<p class="text-sm font-medium text-ink">
+								{q.label}
+								{#if q.required}
+									<span class="ml-1 text-danger" aria-label="obligatoria">*</span>
+								{/if}
+							</p>
+							{#if q.help_text}
+								<p class="text-xs text-ink-muted">{q.help_text}</p>
+							{/if}
+
+							{#if q.question_type === 'single_choice'}
+								<div class="space-y-1.5">
+									{#each q.options ?? [] as opt (opt.id)}
+										<label class="touch-target flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-canvas px-3 py-2 text-sm">
+											<input
+												type="radio"
+												name={q.id}
+												disabled={isReadOnly(q)}
+												checked={answers[q.id] === opt.id}
+												onchange={() => setAnswer(q.id, opt.id)}
+											/>
+											<span>{opt.label}</span>
+										</label>
+									{/each}
+									{#if q.allow_other}
+										<label class="touch-target flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-canvas px-3 py-2 text-sm">
+											<input
+												type="radio"
+												name={q.id}
+												disabled={isReadOnly(q)}
+												checked={answers[q.id] === '__other__'}
+												onchange={() => setAnswer(q.id, '__other__')}
+											/>
+											<span>Otros</span>
+										</label>
+										{#if answers[q.id] === '__other__'}
+											<input
+												type="text"
+												disabled={isReadOnly(q)}
+												value={(answers[`${q.id}__other`] as string) ?? ''}
+												oninput={(e) => setAnswer(`${q.id}__other`, (e.currentTarget as HTMLInputElement).value)}
+												placeholder="Especificar…"
+												class="touch-target w-full rounded-lg border border-border bg-surface px-3 text-sm"
+											/>
+										{/if}
+									{/if}
+								</div>
+							{:else if q.question_type === 'multi_choice'}
+								{@const selected = Array.isArray(answers[q.id]) ? (answers[q.id] as string[]) : []}
+								<div class="grid gap-1.5 sm:grid-cols-2">
+									{#each q.options ?? [] as opt (opt.id)}
+										<label class="touch-target flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-canvas px-3 py-2 text-sm">
+											<input
+												type="checkbox"
+												disabled={isReadOnly(q)}
+												checked={selected.includes(opt.id)}
+												onchange={() => toggleMultiOption(q.id, opt.id)}
+											/>
+											<span>{opt.label}</span>
+										</label>
+									{/each}
+									{#if q.allow_other}
+										<label class="touch-target flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-canvas px-3 py-2 text-sm sm:col-span-2">
+											<input
+												type="checkbox"
+												disabled={isReadOnly(q)}
+												checked={selected.includes('__other__')}
+												onchange={() => toggleMultiOption(q.id, '__other__')}
+											/>
+											<span>Otros</span>
+										</label>
+										{#if selected.includes('__other__')}
+											<input
+												type="text"
+												disabled={isReadOnly(q)}
+												value={(answers[`${q.id}__other`] as string) ?? ''}
+												oninput={(e) => setAnswer(`${q.id}__other`, (e.currentTarget as HTMLInputElement).value)}
+												placeholder="Especificar otro equipamiento…"
+												class="touch-target w-full rounded-lg border border-border bg-surface px-3 text-sm sm:col-span-2"
+											/>
+										{/if}
+									{/if}
+								</div>
+							{:else if q.question_type === 'boolean'}
+								<div class="flex gap-2">
+									{#each [
+										{ val: true, label: 'Sí' },
+										{ val: false, label: 'No' }
+									] as b (b.label)}
+										<button
+											type="button"
+											disabled={isReadOnly(q)}
+											onclick={() => setAnswer(q.id, b.val)}
+											class="touch-target flex-1 rounded-lg border text-sm font-medium {answers[q.id] === b.val
+												? 'border-brand bg-brand-soft text-brand'
+												: 'border-border bg-canvas text-ink'}"
+										>
+											{b.label}
+										</button>
+									{/each}
+								</div>
+							{:else if q.question_type === 'scale'}
+								{@const min = q.scale_min ?? 1}
+								{@const max = q.scale_max ?? 5}
+								<div class="space-y-1.5">
+									<div class="flex flex-wrap gap-2">
+										{#each Array.from({ length: max - min + 1 }, (_, i) => min + i) as n (n)}
+											<button
+												type="button"
+												disabled={isReadOnly(q)}
+												onclick={() => setAnswer(q.id, n)}
+												class="touch-target min-w-12 flex-1 rounded-lg border text-sm font-semibold {answers[q.id] === n
+													? 'border-brand bg-brand text-white'
+													: 'border-border bg-canvas text-ink'}"
+											>
+												{n}
+											</button>
+										{/each}
+									</div>
+									{#if q.scale_min_label || q.scale_max_label}
+										<div class="flex justify-between text-xs text-ink-muted">
+											<span>{q.scale_min_label ?? ''}</span>
+											<span>{q.scale_max_label ?? ''}</span>
+										</div>
+									{/if}
+								</div>
+							{:else if q.question_type === 'select'}
+								<select
+									disabled={isReadOnly(q)}
+									value={(answers[q.id] as string) ?? ''}
+									onchange={(e) => setAnswer(q.id, (e.currentTarget as HTMLSelectElement).value)}
+									class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
+								>
+									<option value="">Seleccionar…</option>
+									{#each q.options ?? [] as opt (opt.id)}
+										<option value={opt.id}>{opt.label}</option>
+									{/each}
+								</select>
+							{:else if q.question_type === 'number'}
+								<input
+									type="number"
+									disabled={isReadOnly(q)}
+									value={(answers[q.id] as number | undefined) ?? ''}
+									oninput={(e) => {
+										const raw = (e.currentTarget as HTMLInputElement).value;
+										setAnswer(q.id, raw === '' ? null : Number(raw));
+									}}
+									class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
+								/>
+							{:else if q.question_type === 'long_text'}
+								<textarea
+									rows="3"
+									disabled={isReadOnly(q)}
+									value={(answers[q.id] as string) ?? ''}
+									oninput={(e) => setAnswer(q.id, (e.currentTarget as HTMLTextAreaElement).value)}
+									class="w-full rounded-lg border border-border bg-canvas p-3 text-sm"
+								></textarea>
+							{:else if q.question_type === 'file'}
+								<div class="rounded-lg border border-dashed border-border bg-canvas p-3 text-xs text-ink-muted">
+									Adjuntos fotográficos y archivos se habilitarán en Fase 3 (ítem provisional opcional).
+								</div>
+							{:else}
+								<input
+									type="text"
+									disabled={isReadOnly(q)}
+									value={(answers[q.id] as string) ?? ''}
+									oninput={(e) => setAnswer(q.id, (e.currentTarget as HTMLInputElement).value)}
+									class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
+								/>
+							{/if}
+						</div>
+					{/if}
+				{/each}
+			</section>
+		{:else}
+			<!-- Resumen y finalización / Lectura / Admin edit -->
+			<section class="space-y-4 rounded-xl border border-border bg-surface p-4 sm:p-6">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<h2 class="text-base font-semibold text-ink">Resumen del relevamiento</h2>
+					{#if status !== 'draft' && session.isAdmin && !adminEditOpen}
+						<button
+							type="button"
+							onclick={() => (adminEditOpen = true)}
+							class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-brand bg-brand-soft px-3 text-xs font-semibold text-brand"
+						>
+							<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>Corregir (Admin)</span>
+						</button>
+					{/if}
+				</div>
+
+				{#if status === 'draft' && missingRequired.length > 0}
+					<div class="rounded-lg border border-danger-border bg-danger-soft p-3.5 text-xs text-danger">
+						<p class="font-semibold">Faltan preguntas obligatorias:</p>
+						<ul class="mt-1.5 list-disc space-y-1 pl-4">
+							{#each missingRequired as m (m.questionId)}
+								<li>
+									<button
+										type="button"
+										onclick={() => (currentStep = m.sectionIndex)}
+										class="underline"
+									>
+										{m.sectionTitle}: {m.label}
+									</button>
+								</li>
+							{/each}
+						</ul>
+					</div>
+				{/if}
+
+				{#if adminEditOpen}
+					<form onsubmit={handleAdminEdit} class="space-y-4 rounded-xl border border-brand-border bg-canvas p-4">
+						<p class="text-xs font-semibold text-brand uppercase">
+							Corrección administrativa auditada
+						</p>
+						<div class="grid gap-3 sm:grid-cols-2">
+							<div class="sm:col-span-2">
+								<label for="admin-reason" class="mb-1 block text-xs font-medium text-ink">
+									Motivo de la corrección (obligatorio, mín. 5 caracteres)
+								</label>
+								<input
+									id="admin-reason"
+									type="text"
+									bind:value={adminReason}
+									required
+									minlength="5"
+									maxlength="500"
+									class="touch-target w-full rounded-lg border border-border bg-surface px-3 text-sm"
+								/>
+							</div>
+							<div>
+								<label for="admin-status" class="mb-1 block text-xs font-medium text-ink">
+									Estado resultante
+								</label>
+								<select
+									id="admin-status"
+									bind:value={adminTargetStatus}
+									class="touch-target w-full rounded-lg border border-border bg-surface px-3 text-sm"
+								>
+									<option value="reviewed">Revisado</option>
+									<option value="finalized">Finalizado</option>
+									<option value="archived">Archivado</option>
+								</select>
+							</div>
+						</div>
+
+						<div class="space-y-2">
+							<p class="text-xs font-medium text-ink-muted">
+								Para corregir una respuesta específica, navega a la sección correspondiente o edita comentarios abajo:
+							</p>
+							<div class="flex flex-wrap gap-1.5">
+								{#each schema.sections as sec, idx (sec.id)}
+									<button
+										type="button"
+										onclick={() => (currentStep = idx)}
+										class="rounded border border-border bg-surface px-2.5 py-1 text-xs text-ink"
+									>
+										{idx + 1}. {sec.title}
+									</button>
+								{/each}
+							</div>
+						</div>
+
+						<div class="flex gap-2">
+							<button
+								type="button"
+								onclick={() => (adminEditOpen = false)}
+								class="touch-target rounded-lg border border-border bg-surface px-4 text-xs font-medium text-ink"
+							>
+								Cancelar
+							</button>
+							<button
+								type="submit"
+								disabled={busy}
+								class="touch-target rounded-lg bg-brand px-4 text-xs font-semibold text-white"
+							>
+								{busy ? 'Guardando…' : 'Guardar corrección auditada'}
+							</button>
+						</div>
+					</form>
+				{/if}
+
+				<div class="space-y-3">
+					{#each schema.sections as sec, idx (sec.id)}
+						<div class="rounded-lg border border-border bg-canvas p-3.5">
+							<div class="flex items-center justify-between gap-2">
+								<h3 class="text-xs font-semibold text-ink uppercase">{sec.title}</h3>
+								{#if status === 'draft' || adminEditOpen}
+									<button
+										type="button"
+										onclick={() => (currentStep = idx)}
+										class="text-xs font-medium text-brand underline"
+									>
+										Editar
+									</button>
+								{/if}
+							</div>
+							<dl class="mt-2 space-y-1.5 text-xs">
+								{#each sec.questions as q (q.id)}
+									{#if isQuestionVisible(q, answers)}
+										<div>
+											<dt class="font-medium text-ink-muted">{q.label}:</dt>
+											<dd class="text-ink">
+												{answers[q.id] === undefined || answers[q.id] === null
+													? '—'
+													: JSON.stringify(answers[q.id])}
+											</dd>
+										</div>
+									{/if}
+								{/each}
+							</dl>
+						</div>
+					{/each}
+				</div>
+			</section>
+		{/if}
+
+		<!-- Navegación inferior del flujo -->
+		<footer class="flex flex-wrap items-center justify-between gap-3">
+			<button
+				type="button"
+				disabled={currentStep === 0}
+				onclick={() => (currentStep = Math.max(0, currentStep - 1))}
+				class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 text-sm font-medium text-ink disabled:opacity-40"
+			>
+				<ArrowLeft class="h-4 w-4" aria-hidden="true" />
+				<span>Anterior</span>
+			</button>
+
+			{#if !isSummaryStep}
+				<button
+					type="button"
+					onclick={() => (currentStep = Math.min(schema.sections.length, currentStep + 1))}
+					class="touch-target inline-flex items-center gap-1.5 rounded-lg bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-hover"
+				>
+					<span>{currentStep === schema.sections.length - 1 ? 'Ir al resumen' : 'Siguiente'}</span>
+					<ArrowRight class="h-4 w-4" aria-hidden="true" />
+				</button>
+			{:else if status === 'draft'}
+				<button
+					type="button"
+					disabled={busy || missingRequired.length > 0}
+					onclick={handleFinalize}
+					class="touch-target inline-flex items-center gap-2 rounded-lg bg-brand px-5 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
+				>
+					<CheckCircle2 class="h-4 w-4" aria-hidden="true" />
+					<span>{busy ? 'Finalizando…' : 'Finalizar relevamiento'}</span>
+				</button>
+			{/if}
+		</footer>
+	</div>
+{/if}

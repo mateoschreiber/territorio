@@ -26,7 +26,11 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-territorio}:${POSTGRES_PASSWORD:?Definir POSTGRES_PASSWORD en .env}@db:5432/${POSTGRES_DB:-territorio}
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-territorio}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Definir POSTGRES_PASSWORD en .env}
+      PGDATABASE: ${POSTGRES_DB:-territorio}
       BIND_ADDR: 0.0.0.0:3000
       DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-8}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}

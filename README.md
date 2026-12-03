@@ -4,18 +4,18 @@
 
 PWA privada, mobile-first y autoalojable para que equipos de campo recopilen encuestas, propuestas georreferenciadas y evidencias fotográficas. Diseñada para conectar las voces de la comunidad con análisis y herramientas GIS como QGIS.
 
-`Estado: fases 0–1 implementadas (esqueleto operativo verificado localmente) · fases 2–6 pendientes · no apto aún para datos reales de producción`
+`Estado: fases 0–2 implementadas (endurecimiento F1 + encuestas versionadas verificadas localmente) · fases 3–6 pendientes · no apto aún para datos reales de producción`
 
 ## Capacidades actuales vs. hoja de ruta
 
 | Módulo | Estado real | Alcance |
 |---|---|---|
 | Base operativa y despliegue | **Implementado (F0)** | Monorepo Rust/Axum + SvelteKit SPA estático, PostgreSQL/PostGIS, Caddy mismo origen, Docker Compose multi-stage, `/api/v1/health` y `/api/v1/ready`. |
-| Autenticación y cuentas | **Implementado (F1)** | Login/logout/sesiones opacas revocables (Argon2id, cookies `HttpOnly`), bootstrap único de admin, CRUD de cuentas exclusivo para administradores, protección del último admin y revocación de sesiones. |
+| Autenticación y cuentas | **Implementado (F1)** | Login/logout/sesiones opacas revocables (Argon2id, cookies `HttpOnly`), bootstrap único de admin con bloqueo advisory, CRUD de cuentas exclusivo para administradores, protección del último admin y desactivación segura ante referencias (`SAVEPOINT`). |
 | Proyectos y membresías | **Implementado (F1)** | CRUD de proyectos independientes, archivo sin pérdida de datos, clonación de configuración básica (sin miembros ni datos) y aislamiento estricto por membresía para facilitadores. |
-| Encuestas versionadas | Pendiente (F2) | Constructor de formularios, publicación inmutable, plantilla de referencia y borradores locales/servidor. |
+| Encuestas versionadas | **Implementado (F2)** | Constructor visual por secciones, publicación inmutable, plantilla editable de referencia (Villa Cándida, 17 ítems / 11 obligatorios), modalidad anónima/voluntaria, borradores locales (Dexie/IndexedDB) + sincronización con revisión optimista (`409`), finalización validada en servidor y edición administrativa auditada. |
 | Mapa, GPS y fotos | Pendiente (F3) | MapLibre GL JS, captura GPS/manual, categorías editables y fotografías privadas. |
-| Revisión, estadísticas y GIS | Pendiente (F4–F5) | Sincronización tolerante, edición auditada, agregaciones SQL con ECharts y exportación GeoJSON/CSV/XLSX/GeoPackage para QGIS. |
+| Revisión, estadísticas y GIS | Pendiente (F4–F5) | Sincronización tolerante avanzada, clonación completa de formularios/categorías, agregaciones SQL con ECharts y exportación GeoJSON/CSV/XLSX/GeoPackage para QGIS. |
 
 Pensada primero para teléfonos en campo (320 px en adelante) y también para escritorios: navegación inferior móvil, barra lateral en escritorio y objetivos táctiles de 44 px. No requiere cuentas para los vecinos ni suscripciones comerciales de mapas o formularios.
 
@@ -30,7 +30,7 @@ flowchart LR
 ```
 
 - **Backend (`backend/`)**: Rust estable (`territorio-api`), Axum 0.8, Tokio, SQLx 0.8, Argon2id, migraciones SQL versionadas en `migrations/`.
-- **Frontend (`apps/web/`)**: SvelteKit + Svelte 5 + TypeScript + `adapter-static` + Tailwind CSS v4, manifest PWA, iconos locales y service worker conservador (no cachea `/api/`).
+- **Frontend (`apps/web/`)**: SvelteKit + Svelte 5 + TypeScript + `adapter-static` + Tailwind CSS v4 + `@lucide/svelte` + `dexie` (IndexedDB para borradores locales), manifest PWA, iconos locales y service worker conservador (precachea shell estático sin cachear `/api/`).
 - **Infraestructura (`compose.yaml`, `infrastructure/caddy/`)**: imágenes multi-stage sin runtime de Node en producción; PostgreSQL y API sin puertos expuestos al host.
 
 ## Inicio rápido (verificado con Docker Compose)

@@ -5,7 +5,7 @@ mod modules;
 
 use axum::Router;
 use axum::middleware;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use sqlx::PgPool;
 use std::net::SocketAddr;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -14,7 +14,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::AppConfig;
 use crate::modules::auth::{self, LoginRateLimiter};
-use crate::modules::{health, projects, users};
+use crate::modules::{forms, health, projects, submissions, users};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -133,6 +133,42 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/projects/{id}/members/{user_id}",
             delete(projects::remove_member),
+        )
+        .route(
+            "/projects/{project_id}/forms",
+            get(forms::list_forms).post(forms::create_form),
+        )
+        .route(
+            "/projects/{project_id}/forms/{form_id}",
+            get(forms::get_form),
+        )
+        .route(
+            "/projects/{project_id}/forms/{form_id}/versions",
+            post(forms::create_version),
+        )
+        .route(
+            "/projects/{project_id}/forms/{form_id}/versions/{version_id}",
+            patch(forms::update_version),
+        )
+        .route(
+            "/projects/{project_id}/forms/{form_id}/versions/{version_id}/publish",
+            post(forms::publish_version),
+        )
+        .route(
+            "/projects/{project_id}/submissions",
+            get(submissions::list_submissions),
+        )
+        .route(
+            "/projects/{project_id}/submissions/{submission_id}",
+            get(submissions::get_submission).put(submissions::upsert_submission),
+        )
+        .route(
+            "/projects/{project_id}/submissions/{submission_id}/finalize",
+            post(submissions::finalize_submission),
+        )
+        .route(
+            "/projects/{project_id}/submissions/{submission_id}/admin-edit",
+            patch(submissions::admin_edit_submission),
         );
 
     Router::new()
@@ -173,9 +209,16 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use crate::modules::auth::{
-        LoginRateLimiter, generate_session_token, hash_password, hash_token, validate_login_format,
-        validate_password_strength, verify_password,
+        LoginRateLimiter, extract_origin_from_referer, generate_session_token, hash_password,
+        hash_token, origin_matches, validate_login_format, validate_password_strength,
+        verify_password,
     };
+    use crate::modules::forms::{
+        ConditionOperator, ConditionRule, FormQuestion, FormSchema, FormSection, QuestionOption,
+        QuestionType, validate_answers, validate_form_schema, villa_candida_template,
+    };
+    use crate::modules::projects::merge_and_validate_project_config;
+    use serde_json::json;
 
     #[tokio::test]
     async fn password_hash_and_verify_roundtrip() {
@@ -197,18 +240,164 @@ mod tests {
     }
 
     #[test]
-    fn session_token_and_rate_limiter() {
+    fn session_token_rate_limiter_and_csrf_rules() {
         let (raw, hashed) = generate_session_token();
         assert_ne!(raw, hashed);
         assert_eq!(hash_token(&raw), hashed);
 
         let rl = LoginRateLimiter::default();
         for _ in 0..10 {
-            assert!(rl.check_allowed("ip:user").is_ok());
-            rl.record_failure("ip:user");
+            assert!(rl.check_allowed("10.0.0.1", "ana").is_ok());
+            rl.record_failure("10.0.0.1", "ana");
         }
-        assert!(rl.check_allowed("ip:user").is_err());
-        rl.clear("ip:user");
-        assert!(rl.check_allowed("ip:user").is_ok());
+        assert!(rl.check_allowed("10.0.0.1", "ana").is_err());
+        rl.clear_account("10.0.0.1", "ana");
+        assert!(rl.check_allowed("10.0.0.1", "ana").is_ok());
+
+        for i in 0..30 {
+            rl.record_failure("10.0.0.1", &format!("user{i}"));
+        }
+        assert!(rl.check_allowed("10.0.0.1", "otro").is_err());
+
+        assert!(origin_matches(
+            "https://app.ejemplo.org",
+            &[],
+            Some("app.ejemplo.org"),
+            true
+        ));
+        assert!(!origin_matches(
+            "http://app.ejemplo.org",
+            &[],
+            Some("app.ejemplo.org"),
+            true
+        ));
+        assert!(origin_matches(
+            "http://localhost:8080",
+            &[],
+            Some("localhost:8080"),
+            false
+        ));
+        assert_eq!(
+            extract_origin_from_referer("https://app.ejemplo.org/proyectos"),
+            Some("https://app.ejemplo.org".to_string())
+        );
+        assert!(extract_origin_from_referer("not-a-url").is_none());
+    }
+
+    #[test]
+    fn project_config_merge_and_validation() {
+        let initial = merge_and_validate_project_config(
+            None,
+            Some(json!({ "participation_mode": "survey_only", "allow_anonymous": false })),
+        )
+        .unwrap();
+        assert_eq!(initial["participation_mode"], "survey_only");
+        assert_eq!(initial["allow_anonymous"], false);
+
+        let merged = merge_and_validate_project_config(
+            Some(&initial),
+            Some(json!({ "participation_mode": "both" })),
+        )
+        .unwrap();
+        assert_eq!(merged["allow_anonymous"], false);
+
+        assert!(
+            merge_and_validate_project_config(None, Some(json!({ "allow_anonymous": "no" })))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn villa_candida_template_and_conditional_answers() {
+        let schema = villa_candida_template();
+        assert_eq!(schema.sections.len(), 6);
+        let total_q: usize = schema.sections.iter().map(|s| s.questions.len()).sum();
+        let required_q: usize = schema
+            .sections
+            .iter()
+            .flat_map(|s| s.questions.iter())
+            .filter(|q| q.required)
+            .count();
+        assert_eq!(total_q, 17);
+        assert_eq!(required_q, 11);
+        assert!(validate_form_schema(&schema, true).is_ok());
+
+        let cond_schema = FormSchema {
+            sections: vec![FormSection {
+                id: "sec_1".to_string(),
+                title: "Sección".to_string(),
+                description: None,
+                questions: vec![
+                    FormQuestion {
+                        id: "tiene_bici".to_string(),
+                        label: "¿Usa bicicleta?".to_string(),
+                        help_text: None,
+                        question_type: QuestionType::Boolean,
+                        required: true,
+                        options: vec![],
+                        allow_other: false,
+                        scale_min: None,
+                        scale_max: None,
+                        scale_min_label: None,
+                        scale_max_label: None,
+                        min_value: None,
+                        max_value: None,
+                        condition: None,
+                    },
+                    FormQuestion {
+                        id: "tipo_estacionamiento".to_string(),
+                        label: "Tipo".to_string(),
+                        help_text: None,
+                        question_type: QuestionType::SingleChoice,
+                        required: true,
+                        options: vec![
+                            QuestionOption {
+                                id: "techo".to_string(),
+                                label: "Con techo".to_string(),
+                            },
+                            QuestionOption {
+                                id: "abierto".to_string(),
+                                label: "Abierto".to_string(),
+                            },
+                        ],
+                        allow_other: true,
+                        scale_min: None,
+                        scale_max: None,
+                        scale_min_label: None,
+                        scale_max_label: None,
+                        min_value: None,
+                        max_value: None,
+                        condition: Some(ConditionRule {
+                            question_id: "tiene_bici".to_string(),
+                            operator: ConditionOperator::Eq,
+                            value: json!(true),
+                        }),
+                    },
+                ],
+            }],
+        };
+        assert!(validate_form_schema(&cond_schema, true).is_ok());
+        assert!(validate_answers(&cond_schema, &json!({ "tiene_bici": false }), true).is_ok());
+        assert!(validate_answers(&cond_schema, &json!({ "tiene_bici": true }), true).is_err());
+        assert!(
+            validate_answers(
+                &cond_schema,
+                &json!({ "tiene_bici": true, "tipo_estacionamiento": "__other__" }),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            validate_answers(
+                &cond_schema,
+                &json!({
+                    "tiene_bici": true,
+                    "tipo_estacionamiento": "__other__",
+                    "tipo_estacionamiento__other": "Bicicletero seguro"
+                }),
+                true
+            )
+            .is_ok()
+        );
     }
 }

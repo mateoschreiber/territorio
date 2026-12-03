@@ -1,8 +1,10 @@
-// Territorio — Service Worker básico (Fase 1)
-// Cachea únicamente recursos estáticos de la aplicación. Nunca cachea respuestas privadas de /api/.
+// Territorio — Service Worker básico (Fase 2)
+// Cachea únicamente recursos estáticos del shell de la aplicación. Nunca cachea respuestas privadas de /api/.
 
-const CACHE_NAME = 'territorio-shell-v1';
+const CACHE_NAME = 'territorio-shell-v2';
 const STATIC_ASSETS = [
+  '/',
+  '/index.html',
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/icons/icon-192.png',
@@ -51,7 +53,15 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request).catch(() => caches.match('/index.html').then((r) => r || Response.error()))
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match('/index.html').then((r) => r || Response.error()))
     );
   }
 });

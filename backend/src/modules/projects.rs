@@ -112,35 +112,122 @@ fn validate_status(status: &str) -> Result<&'static str, AppError> {
     }
 }
 
-fn normalize_project_config(config: Option<Value>) -> Result<Value, AppError> {
-    let mut obj = match config {
-        None | Some(Value::Null) => json!({}),
-        Some(Value::Object(map)) => Value::Object(map),
+pub struct ProjectAccess {
+    pub status: String,
+    pub config: Value,
+}
+
+pub async fn ensure_project_access(
+    pool: &sqlx::PgPool,
+    user: &AuthUser,
+    project_id: Uuid,
+) -> Result<ProjectAccess, AppError> {
+    let row: Option<(String, Value)> =
+        sqlx::query_as("SELECT status, config FROM projects WHERE id = $1")
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await?;
+
+    let Some((status, config)) = row else {
+        return Err(AppError::not_found("Proyecto no encontrado."));
+    };
+
+    if !user.is_admin() {
+        let is_member: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2)",
+        )
+        .bind(project_id)
+        .bind(user.id)
+        .fetch_one(pool)
+        .await?;
+
+        if !is_member {
+            return Err(AppError::forbidden("No tienes acceso a este proyecto."));
+        }
+    }
+
+    Ok(ProjectAccess { status, config })
+}
+
+pub fn merge_and_validate_project_config(
+    existing: Option<&Value>,
+    incoming: Option<Value>,
+) -> Result<Value, AppError> {
+    let mut base = match existing.and_then(Value::as_object) {
+        Some(map) => map.clone(),
+        None => serde_json::Map::new(),
+    };
+
+    match incoming {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) => {
+            for (k, v) in map {
+                base.insert(k, v);
+            }
+        }
         Some(_) => {
             return Err(AppError::unprocessable(
                 "invalid_config",
                 "La configuración del proyecto debe ser un objeto JSON.",
             ));
         }
-    };
+    }
 
-    let map = obj.as_object_mut().expect("object guaranteed");
-    let mode = map
-        .get("participation_mode")
-        .and_then(|v| v.as_str())
-        .unwrap_or("both");
-    if !matches!(mode, "both" | "survey_only" | "map_only") {
+    if base.len() > 32 {
         return Err(AppError::unprocessable(
-            "invalid_participation_mode",
-            "La modalidad debe ser 'both', 'survey_only' o 'map_only'.",
+            "invalid_config",
+            "La configuración supera el máximo de 32 claves permitidas.",
         ));
     }
-    map.insert("participation_mode".to_string(), json!(mode));
-    if !map.contains_key("allow_anonymous") {
-        map.insert("allow_anonymous".to_string(), json!(true));
+
+    let mode = match base.get("participation_mode") {
+        None => "both",
+        Some(Value::String(s)) if matches!(s.as_str(), "both" | "survey_only" | "map_only") => {
+            s.as_str()
+        }
+        Some(_) => {
+            return Err(AppError::unprocessable(
+                "invalid_participation_mode",
+                "La modalidad debe ser 'both', 'survey_only' o 'map_only'.",
+            ));
+        }
+    };
+    base.insert("participation_mode".to_string(), json!(mode));
+
+    let allow_anon = match base.get("allow_anonymous") {
+        None => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(AppError::unprocessable(
+                "invalid_allow_anonymous",
+                "El campo allow_anonymous debe ser booleano.",
+            ));
+        }
+    };
+    base.insert("allow_anonymous".to_string(), json!(allow_anon));
+
+    if let Some(fields_val) = base.get("voluntary_fields") {
+        let Some(arr) = fields_val.as_array() else {
+            return Err(AppError::unprocessable(
+                "invalid_voluntary_fields",
+                "voluntary_fields debe ser un arreglo de nombres de campo.",
+            ));
+        };
+        if arr.len() > 10
+            || !arr.iter().all(|v| {
+                v.as_str()
+                    .map(|s| !s.trim().is_empty() && s.trim().len() <= 64)
+                    .unwrap_or(false)
+            })
+        {
+            return Err(AppError::unprocessable(
+                "invalid_voluntary_fields",
+                "voluntary_fields admite hasta 10 campos de texto válidos.",
+            ));
+        }
     }
 
-    Ok(obj)
+    Ok(Value::Object(base))
 }
 
 pub async fn list_projects(
@@ -245,7 +332,7 @@ pub async fn create_project(
         Some(s) => validate_status(s)?,
         None => "draft",
     };
-    let config = normalize_project_config(payload.config)?;
+    let config = merge_and_validate_project_config(None, payload.config)?;
     let archived_at = if status == "archived" {
         Some(Utc::now())
     } else {
@@ -323,7 +410,7 @@ pub async fn update_project(
         None => current.status,
     };
     let config = match payload.config {
-        Some(c) => normalize_project_config(Some(c))?,
+        Some(c) => merge_and_validate_project_config(Some(&current.config), Some(c))?,
         None => current.config,
     };
     let archived_at = if status == "archived" {
@@ -425,7 +512,8 @@ pub async fn clone_project(
     .await?
     .ok_or_else(|| AppError::not_found("Proyecto de origen no encontrado."))?;
 
-    let default_clone_name = format!("{} (copia)", source.name);
+    let truncated_base: String = source.name.chars().take(152).collect();
+    let default_clone_name = format!("{truncated_base} (copia)");
     let raw_name = custom_name.unwrap_or(default_clone_name);
     let clone_name = validate_project_name(&raw_name)?;
 
@@ -512,15 +600,22 @@ pub async fn add_member(
         return Err(AppError::not_found("Proyecto no encontrado."));
     }
 
-    let user_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
+    let user_active: Option<bool> = sqlx::query_scalar("SELECT active FROM users WHERE id = $1")
         .bind(payload.user_id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-    if !user_exists {
-        return Err(AppError::not_found("Cuenta de usuario no encontrada."));
+    match user_active {
+        None => return Err(AppError::not_found("Cuenta de usuario no encontrada.")),
+        Some(false) => {
+            return Err(AppError::unprocessable(
+                "inactive_user",
+                "No se puede asignar una cuenta desactivada al proyecto.",
+            ));
+        }
+        Some(true) => {}
     }
 
-    sqlx::query(
+    let insert_res = sqlx::query(
         r#"
         INSERT INTO project_members (project_id, user_id, assigned_by)
         VALUES ($1, $2, $3)
@@ -533,15 +628,17 @@ pub async fn add_member(
     .execute(&mut *tx)
     .await?;
 
-    record_audit(
-        &mut *tx,
-        Some(admin.id),
-        "project.member_added",
-        "project",
-        Some(project_id),
-        json!({ "user_id": payload.user_id }),
-    )
-    .await?;
+    if insert_res.rows_affected() > 0 {
+        record_audit(
+            &mut *tx,
+            Some(admin.id),
+            "project.member_added",
+            "project",
+            Some(project_id),
+            json!({ "user_id": payload.user_id }),
+        )
+        .await?;
+    }
 
     tx.commit().await?;
 

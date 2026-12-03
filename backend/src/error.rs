@@ -2,12 +2,14 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use serde_json::Value;
 
 #[derive(Debug)]
 pub struct AppError {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    pub details: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -19,6 +21,8 @@ struct ErrorEnvelope<'a> {
 struct ErrorBody<'a> {
     code: &'a str,
     message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<&'a Value>,
 }
 
 impl AppError {
@@ -27,6 +31,7 @@ impl AppError {
             status: StatusCode::BAD_REQUEST,
             code,
             message: message.into(),
+            details: None,
         }
     }
 
@@ -35,6 +40,7 @@ impl AppError {
             status: StatusCode::UNAUTHORIZED,
             code: "unauthorized",
             message: message.into(),
+            details: None,
         }
     }
 
@@ -43,6 +49,7 @@ impl AppError {
             status: StatusCode::FORBIDDEN,
             code: "forbidden",
             message: message.into(),
+            details: None,
         }
     }
 
@@ -51,6 +58,7 @@ impl AppError {
             status: StatusCode::NOT_FOUND,
             code: "not_found",
             message: message.into(),
+            details: None,
         }
     }
 
@@ -59,6 +67,7 @@ impl AppError {
             status: StatusCode::CONFLICT,
             code,
             message: message.into(),
+            details: None,
         }
     }
 
@@ -67,6 +76,7 @@ impl AppError {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             code,
             message: message.into(),
+            details: None,
         }
     }
 
@@ -75,6 +85,7 @@ impl AppError {
             status: StatusCode::TOO_MANY_REQUESTS,
             code: "too_many_requests",
             message: message.into(),
+            details: None,
         }
     }
 
@@ -84,7 +95,13 @@ impl AppError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code: "internal_error",
             message: "Error interno del servidor.".to_string(),
+            details: None,
         }
+    }
+
+    pub fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
+        self
     }
 }
 
@@ -115,6 +132,7 @@ impl IntoResponse for AppError {
             error: ErrorBody {
                 code: self.code,
                 message: &self.message,
+                details: self.details.as_ref(),
             },
         };
         (self.status, Json(body)).into_response()

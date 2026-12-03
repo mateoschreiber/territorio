@@ -1,23 +1,40 @@
 import type {
 	AuthUser,
 	DeleteUserResult,
+	FormDetailResponse,
+	FormListItemDto,
+	FormSchema,
+	FormVersionDto,
 	ProjectConfig,
 	ProjectDto,
 	ProjectMemberDto,
 	ProjectStatus,
+	SubmissionDetailResponse,
+	SubmissionListItemDto,
+	SubmissionParticipationMode,
+	SubmissionStatus,
 	UserDto,
-	UserRole
+	UserRole,
+	VoluntaryData
 } from './types';
 
 export class ApiClientError extends Error {
 	status: number;
 	code: string;
+	details?: Record<string, unknown>;
 
-	constructor(status: number, code: string, message: string) {
+	constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
 		super(message);
 		this.status = status;
 		this.code = code;
+		this.details = details;
 	}
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: () => void): void {
+	unauthorizedHandler = handler;
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -41,10 +58,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 	const body = isJson ? await res.json().catch(() => null) : null;
 
 	if (!res.ok) {
+		if (res.status === 401 && path !== '/auth/login' && path !== '/auth/me') {
+			unauthorizedHandler?.();
+		}
 		const code = body?.error?.code ?? 'http_error';
 		const message =
 			body?.error?.message ?? `Error de servidor (${res.status}). Intenta nuevamente.`;
-		throw new ApiClientError(res.status, code, message);
+		const details = body?.error?.details;
+		throw new ApiClientError(res.status, code, message, details);
 	}
 
 	return body as T;
@@ -130,5 +151,98 @@ export const api = {
 					{ method: 'DELETE' }
 				)
 		}
+	},
+	forms: {
+		list: (projectId: string) => request<{ forms: FormListItemDto[] }>(`/projects/${projectId}/forms`),
+		get: (projectId: string, formId: string) =>
+			request<FormDetailResponse>(`/projects/${projectId}/forms/${formId}`),
+		create: (
+			projectId: string,
+			payload: { title?: string; description?: string; template?: 'villa_candida' }
+		) =>
+			request<FormDetailResponse>(`/projects/${projectId}/forms`, {
+				method: 'POST',
+				body: JSON.stringify(payload)
+			}),
+		createVersion: (projectId: string, formId: string, sourceVersionId?: string) =>
+			request<FormVersionDto>(`/projects/${projectId}/forms/${formId}/versions`, {
+				method: 'POST',
+				body: JSON.stringify(sourceVersionId ? { source_version_id: sourceVersionId } : {})
+			}),
+		updateVersion: (
+			projectId: string,
+			formId: string,
+			versionId: string,
+			payload: {
+				title?: string;
+				description?: string;
+				schema_json?: FormSchema;
+				ui_json?: Record<string, unknown>;
+			}
+		) =>
+			request<FormVersionDto>(
+				`/projects/${projectId}/forms/${formId}/versions/${versionId}`,
+				{
+					method: 'PATCH',
+					body: JSON.stringify(payload)
+				}
+			),
+		publishVersion: (projectId: string, formId: string, versionId: string) =>
+			request<FormVersionDto>(
+				`/projects/${projectId}/forms/${formId}/versions/${versionId}/publish`,
+				{ method: 'POST' }
+			)
+	},
+	submissions: {
+		list: (projectId: string, status?: SubmissionStatus | '', limit = 50, offset = 0) => {
+			const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+			if (status) params.set('status', status);
+			return request<{ submissions: SubmissionListItemDto[]; limit: number; offset: number }>(
+				`/projects/${projectId}/submissions?${params.toString()}`
+			);
+		},
+		get: (projectId: string, submissionId: string) =>
+			request<SubmissionDetailResponse>(`/projects/${projectId}/submissions/${submissionId}`),
+		upsert: (
+			projectId: string,
+			submissionId: string,
+			payload: {
+				form_version_id: string;
+				participation_mode: SubmissionParticipationMode;
+				started: boolean;
+				answers: Record<string, unknown>;
+				voluntary_data?: VoluntaryData | null;
+				expected_revision?: number;
+			}
+		) =>
+			request<SubmissionDetailResponse>(`/projects/${projectId}/submissions/${submissionId}`, {
+				method: 'PUT',
+				body: JSON.stringify(payload)
+			}),
+		finalize: (projectId: string, submissionId: string, expectedRevision: number) =>
+			request<SubmissionDetailResponse>(
+				`/projects/${projectId}/submissions/${submissionId}/finalize`,
+				{
+					method: 'POST',
+					body: JSON.stringify({ expected_revision: expectedRevision })
+				}
+			),
+		adminEdit: (
+			projectId: string,
+			submissionId: string,
+			payload: {
+				answers: Record<string, unknown>;
+				reason: string;
+				status?: 'finalized' | 'reviewed' | 'archived';
+				expected_revision?: number;
+			}
+		) =>
+			request<SubmissionDetailResponse>(
+				`/projects/${projectId}/submissions/${submissionId}/admin-edit`,
+				{
+					method: 'PATCH',
+					body: JSON.stringify(payload)
+				}
+			)
 	}
 };

@@ -1,4 +1,4 @@
-import { api, ApiClientError } from './api';
+import { api, ApiClientError, setUnauthorizedHandler } from './api';
 import type { AuthUser, ProjectDto } from './types';
 
 function projectStorageKey(userId: string): string {
@@ -11,6 +11,13 @@ class SessionStore {
 	activeProjectId = $state<string | null>(null);
 	initialized = $state(false);
 	loadingProjects = $state(false);
+	loadError = $state<string | null>(null);
+
+	constructor() {
+		setUnauthorizedHandler(() => {
+			this.clearLocalSession();
+		});
+	}
 
 	get isAdmin(): boolean {
 		return this.user?.role === 'admin';
@@ -21,6 +28,13 @@ class SessionStore {
 		return this.projects.find((p) => p.id === this.activeProjectId) ?? null;
 	}
 
+	clearLocalSession(): void {
+		this.user = null;
+		this.projects = [];
+		this.activeProjectId = null;
+		this.loadError = null;
+	}
+
 	async init(): Promise<void> {
 		try {
 			const res = await api.auth.me();
@@ -28,9 +42,9 @@ class SessionStore {
 			await this.loadProjects();
 		} catch (err) {
 			if (err instanceof ApiClientError && err.status === 401) {
-				this.user = null;
-				this.projects = [];
-				this.activeProjectId = null;
+				this.clearLocalSession();
+			} else if (err instanceof ApiClientError) {
+				this.loadError = err.message;
 			}
 		} finally {
 			this.initialized = true;
@@ -40,16 +54,17 @@ class SessionStore {
 	async setAuthenticated(user: AuthUser): Promise<void> {
 		this.user = user;
 		this.initialized = true;
+		this.loadError = null;
 		await this.loadProjects();
 	}
 
 	async loadProjects(): Promise<void> {
 		if (!this.user) {
-			this.projects = [];
-			this.activeProjectId = null;
+			this.clearLocalSession();
 			return;
 		}
 		this.loadingProjects = true;
+		this.loadError = null;
 		try {
 			const res = await api.projects.list();
 			this.projects = res.projects;
@@ -64,6 +79,9 @@ class SessionStore {
 					this.projects.find((p) => p.status === 'active') ?? this.projects[0] ?? null;
 				this.selectProject(preferred?.id ?? null);
 			}
+		} catch (err) {
+			this.loadError =
+				err instanceof ApiClientError ? err.message : 'No se pudieron cargar los proyectos.';
 		} finally {
 			this.loadingProjects = false;
 		}
@@ -89,9 +107,7 @@ class SessionStore {
 			if (typeof sessionStorage !== 'undefined' && uid) {
 				sessionStorage.removeItem(projectStorageKey(uid));
 			}
-			this.user = null;
-			this.projects = [];
-			this.activeProjectId = null;
+			this.clearLocalSession();
 		}
 	}
 }

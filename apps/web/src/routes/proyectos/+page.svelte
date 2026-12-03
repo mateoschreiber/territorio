@@ -12,7 +12,7 @@
 		CheckCircle2,
 		UserPlus,
 		Trash2
-	} from 'lucide-svelte';
+	} from '@lucide/svelte';
 	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
 	import { formatDate, modeLabel, roleLabel, statusBadgeClass, statusLabel } from '$lib/format';
@@ -52,20 +52,42 @@
 	let allUsers = $state<UserDto[]>([]);
 	let selectedUserId = $state('');
 	let loadingMembers = $state(false);
+	let confirmArchiveId = $state<string | null>(null);
+	let confirmRemoveMemberId = $state<string | null>(null);
+	let loadSeq = 0;
 
-	onMount(loadProjects);
+	onMount(() => {
+		if (filterStatus === '' && session.projects.length > 0) {
+			projects = session.projects;
+			loading = false;
+		} else {
+			loadProjects();
+		}
+	});
 
 	async function loadProjects() {
+		const seq = ++loadSeq;
 		loading = true;
 		errorMessage = '';
 		try {
-			const res = await api.projects.list(filterStatus);
-			projects = res.projects;
-			await session.loadProjects();
+			if (filterStatus === '') {
+				await session.loadProjects();
+				if (seq !== loadSeq) return;
+				if (session.loadError) {
+					errorMessage = session.loadError;
+				} else {
+					projects = session.projects;
+				}
+			} else {
+				const res = await api.projects.list(filterStatus);
+				if (seq !== loadSeq) return;
+				projects = res.projects;
+			}
 		} catch (err) {
+			if (seq !== loadSeq) return;
 			errorMessage = err instanceof ApiClientError ? err.message : 'Error cargando proyectos.';
 		} finally {
-			loading = false;
+			if (seq === loadSeq) loading = false;
 		}
 	}
 
@@ -169,6 +191,7 @@
 		busy = true;
 		try {
 			const archived = await api.projects.archive(project.id);
+			confirmArchiveId = null;
 			successMessage = `Proyecto «${archived.name}» archivado. Se conservan todos sus registros.`;
 			await loadProjects();
 		} catch (err) {
@@ -228,6 +251,7 @@
 		try {
 			const res = await api.projects.members.remove(membersProject.id, userId);
 			members = res.members;
+			confirmRemoveMemberId = null;
 			successMessage = 'Acceso al proyecto revocado para esta cuenta.';
 			await loadProjects();
 		} catch (err) {
@@ -624,15 +648,35 @@
 										@{m.login} · {roleLabel(m.role)}
 									</p>
 								</div>
-								<button
-									type="button"
-									disabled={busy}
-									onclick={() => handleRemoveMember(m.user_id)}
-									class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-medium text-danger hover:bg-danger-soft"
-								>
-									<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-									<span>Quitar</span>
-								</button>
+								{#if confirmRemoveMemberId === m.user_id}
+									<div class="flex items-center gap-1.5">
+										<button
+											type="button"
+											disabled={busy}
+											onclick={() => handleRemoveMember(m.user_id)}
+											class="touch-target rounded-lg bg-danger px-3 text-xs font-semibold text-white hover:bg-danger-hover"
+										>
+											Confirmar quitar
+										</button>
+										<button
+											type="button"
+											onclick={() => (confirmRemoveMemberId = null)}
+											class="touch-target rounded-lg border border-border bg-canvas px-2.5 text-xs text-ink"
+										>
+											Cancelar
+										</button>
+									</div>
+								{:else}
+									<button
+										type="button"
+										disabled={busy}
+										onclick={() => (confirmRemoveMemberId = m.user_id)}
+										class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-medium text-danger hover:bg-danger-soft"
+									>
+										<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+										<span>Quitar</span>
+									</button>
+								{/if}
 							</li>
 						{/each}
 					</ul>
@@ -766,15 +810,33 @@
 								</button>
 
 								{#if project.status !== 'archived'}
-									<button
-										type="button"
-										disabled={busy}
-										onclick={() => handleArchive(project)}
-										class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-xs font-medium text-accent hover:bg-accent-soft"
-									>
-										<Archive class="h-3.5 w-3.5" aria-hidden="true" />
-										<span>Archivar</span>
-									</button>
+									{#if confirmArchiveId === project.id}
+										<button
+											type="button"
+											disabled={busy}
+											onclick={() => handleArchive(project)}
+											class="touch-target rounded-lg bg-accent px-3 text-xs font-semibold text-white"
+										>
+											Confirmar archivo
+										</button>
+										<button
+											type="button"
+											onclick={() => (confirmArchiveId = null)}
+											class="touch-target rounded-lg border border-border bg-canvas px-2.5 text-xs text-ink"
+										>
+											Cancelar
+										</button>
+									{:else}
+										<button
+											type="button"
+											disabled={busy}
+											onclick={() => (confirmArchiveId = project.id)}
+											class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-xs font-medium text-accent hover:bg-accent-soft"
+										>
+											<Archive class="h-3.5 w-3.5" aria-hidden="true" />
+											<span>Archivar</span>
+										</button>
+									{/if}
 								{/if}
 							{/if}
 						</div>

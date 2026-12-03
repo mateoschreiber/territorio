@@ -8,7 +8,7 @@
 		ArrowRight,
 		CheckCircle2,
 		Clock
-	} from 'lucide-svelte';
+	} from '@lucide/svelte';
 	import { session } from '$lib/session.svelte';
 	import { formatDate, modeLabel, roleLabel, statusBadgeClass, statusLabel } from '$lib/format';
 
@@ -48,7 +48,21 @@
 					Proyecto activo
 				</h2>
 
-				{#if session.projects.length === 0}
+				{#if session.loadError}
+					<div
+						role="alert"
+						class="mt-3 rounded-lg border border-danger-border bg-danger-soft px-3.5 py-2.5 text-sm text-danger"
+					>
+						<p>{session.loadError}</p>
+						<button
+							type="button"
+							onclick={() => session.loadProjects()}
+							class="mt-2 rounded-md border border-danger-border bg-surface px-3 py-1 text-xs font-semibold text-danger hover:bg-danger-soft"
+						>
+							Reintentar
+						</button>
+					</div>
+				{:else if session.projects.length === 0}
 					<p class="mt-2 text-base font-medium text-ink">Sin proyectos disponibles</p>
 					<p class="mt-1 text-sm text-ink-muted">
 						{#if session.isAdmin}
@@ -114,13 +128,23 @@
 		</div>
 
 		<div class="mt-5 flex flex-wrap gap-3 border-t border-border pt-4">
+			{#if session.activeProject}
+				<a
+					href="/encuestas"
+					class="touch-target inline-flex items-center gap-2 rounded-lg bg-brand px-4 text-sm font-medium text-white transition hover:bg-brand-hover"
+				>
+					<ClipboardList class="h-4 w-4" aria-hidden="true" />
+					<span>Ir a encuestas</span>
+					<ArrowRight class="h-4 w-4" aria-hidden="true" />
+				</a>
+			{/if}
+
 			<a
 				href="/proyectos"
-				class="touch-target inline-flex items-center gap-2 rounded-lg bg-brand px-4 text-sm font-medium text-white transition hover:bg-brand-hover"
+				class="touch-target inline-flex items-center gap-2 rounded-lg border border-border bg-canvas px-4 text-sm font-medium text-ink transition hover:bg-surface-subtle"
 			>
 				<FolderKanban class="h-4 w-4" aria-hidden="true" />
 				<span>{session.isAdmin ? 'Gestionar proyectos' : 'Ver mis proyectos'}</span>
-				<ArrowRight class="h-4 w-4" aria-hidden="true" />
 			</a>
 
 			{#if session.isAdmin}
@@ -141,7 +165,7 @@
 			<h2 id="modules-heading" class="text-base font-semibold text-ink">
 				Módulos de la plataforma
 			</h2>
-			<span class="text-xs text-ink-muted">Esqueleto operativo · Fases 0–1</span>
+			<span class="text-xs text-ink-muted">Fases 0–2 operativas</span>
 		</div>
 
 		<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -161,24 +185,24 @@
 				</p>
 			</div>
 
-			<div class="rounded-xl border border-border bg-surface/70 p-4">
+			<a
+				href="/encuestas"
+				class="block rounded-xl border border-brand-border bg-surface p-4 transition hover:border-brand"
+			>
 				<div class="flex items-center justify-between gap-2">
-					<span class="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-muted">
-						<ClipboardList class="h-4 w-4" aria-hidden="true" />
+					<span class="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
+						<CheckCircle2 class="h-4 w-4 text-brand" aria-hidden="true" />
 						Encuestas versionadas
 					</span>
-					<span
-						class="inline-flex items-center gap-1 rounded-full border border-border bg-canvas px-2 py-0.5 text-[11px] font-medium text-ink-muted"
-					>
-						<Clock class="h-3 w-3" aria-hidden="true" />
-						Pendiente · F2
+					<span class="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand">
+						Disponible
 					</span>
 				</div>
 				<p class="mt-2 text-xs leading-relaxed text-ink-muted">
-					Constructor visual, publicación inmutable, plantilla de referencia y borradores locales y
-					en servidor.
+					Constructor visual, publicación inmutable, plantilla de referencia Villa Cándida y
+					borradores locales (Dexie) y en servidor.
 				</p>
-			</div>
+			</a>
 
 			<div class="rounded-xl border border-border bg-surface/70 p-4">
 				<div class="flex items-center justify-between gap-2">

@@ -219,6 +219,9 @@ pub async fn update_user(
     Json(payload): Json<UpdateUserRequest>,
 ) -> Result<Json<UserDto>, AppError> {
     let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(7372402)")
+        .execute(&mut *tx)
+        .await?;
 
     let current = sqlx::query_as::<_, CurrentUserRow>(
         r#"
@@ -379,6 +382,9 @@ pub async fn delete_user(
     }
 
     let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(7372402)")
+        .execute(&mut *tx)
+        .await?;
 
     let current = sqlx::query_as::<_, CurrentUserRow>(
         r#"
@@ -408,75 +414,82 @@ pub async fn delete_user(
         }
     }
 
-    let has_references: bool = sqlx::query_scalar(
-        r#"
-        SELECT
-            EXISTS(SELECT 1 FROM project_members WHERE user_id = $1 OR assigned_by = $1)
-            OR EXISTS(SELECT 1 FROM projects WHERE created_by = $1)
-            OR EXISTS(SELECT 1 FROM audit_events WHERE actor_user_id = $1)
-        "#,
-    )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
+    sqlx::query("SAVEPOINT sp_delete_user")
+        .execute(&mut *tx)
+        .await?;
 
-    if has_references {
-        sqlx::query("UPDATE users SET active = FALSE, updated_at = now() WHERE id = $1")
+    let delete_res = sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await;
+
+    match delete_res {
+        Ok(_) => {
+            sqlx::query("RELEASE SAVEPOINT sp_delete_user")
+                .execute(&mut *tx)
+                .await?;
+
+            record_audit(
+                &mut *tx,
+                Some(admin.id),
+                "user.deleted",
+                "user",
+                Some(id),
+                json!({ "login": current.login }),
+            )
+            .await?;
+
+            tx.commit().await?;
+
+            Ok(Json(DeleteUserResponse {
+                action: "deleted",
+                message: "Cuenta sin referencias eliminada definitivamente.".to_string(),
+                id,
+                user: None,
+            }))
+        }
+        Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("23503") => {
+            sqlx::query("ROLLBACK TO SAVEPOINT sp_delete_user")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("RELEASE SAVEPOINT sp_delete_user")
+                .execute(&mut *tx)
+                .await?;
+
+            sqlx::query("UPDATE users SET active = FALSE, updated_at = now() WHERE id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+
+            sqlx::query(
+                "UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
+            )
             .bind(id)
             .execute(&mut *tx)
             .await?;
 
-        sqlx::query(
-            "UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+            record_audit(
+                &mut *tx,
+                Some(admin.id),
+                "user.deactivated_referenced",
+                "user",
+                Some(id),
+                json!({ "reason": "has_references" }),
+            )
+            .await?;
 
-        record_audit(
-            &mut *tx,
-            Some(admin.id),
-            "user.deactivated_referenced",
-            "user",
-            Some(id),
-            json!({ "reason": "has_references" }),
-        )
-        .await?;
+            tx.commit().await?;
 
-        tx.commit().await?;
-
-        let user = fetch_user_dto(&state.pool, id).await?;
-        return Ok(Json(DeleteUserResponse {
-            action: "deactivated",
-            message: "La cuenta tiene referencias históricas o de proyectos; se desactivó y se revocaron sus sesiones para preservar la integridad.".to_string(),
-            id,
-            user: Some(user),
-        }));
+            let user = fetch_user_dto(&state.pool, id).await?;
+            Ok(Json(DeleteUserResponse {
+                action: "deactivated",
+                message: "La cuenta tiene referencias históricas o de proyectos; se desactivó y se revocaron sus sesiones para preservar la integridad.".to_string(),
+                id,
+                user: Some(user),
+            }))
+        }
+        Err(err) => Err(AppError::from(err)),
     }
-
-    sqlx::query("DELETE FROM users WHERE id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-
-    record_audit(
-        &mut *tx,
-        Some(admin.id),
-        "user.deleted",
-        "user",
-        Some(id),
-        json!({ "login": current.login }),
-    )
-    .await?;
-
-    tx.commit().await?;
-
-    Ok(Json(DeleteUserResponse {
-        action: "deleted",
-        message: "Cuenta sin referencias eliminada definitivamente.".to_string(),
-        id,
-        user: None,
-    }))
 }
 
 async fn fetch_user_dto(pool: &sqlx::PgPool, id: Uuid) -> Result<UserDto, AppError> {
