@@ -19,8 +19,8 @@ export const BASEMAPS: Record<
 	editorial: {
 		id: 'editorial',
 		label: 'Claro',
-		tileUrl: 'https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png',
-		attribution: '© OpenStreetMap contributors · © CARTO'
+		tileUrl: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+		attribution: '© OpenStreetMap contributors'
 	},
 	streets: {
 		id: 'streets',

@@ -213,12 +213,6 @@
 			style: {
 				version: 8,
 				sources: {
-					editorial: {
-						type: 'raster',
-						tiles: [BASEMAPS.editorial.tileUrl],
-						tileSize: 256,
-						attribution: BASEMAPS.editorial.attribution
-					},
 					streets: {
 						type: 'raster',
 						tiles: [streetsTileUrl],
@@ -236,8 +230,13 @@
 					{
 						id: 'basemap-editorial',
 						type: 'raster',
-						source: 'editorial',
-						layout: { visibility: activeBasemap === 'editorial' ? 'visible' : 'none' }
+						source: 'streets',
+						layout: { visibility: activeBasemap === 'editorial' ? 'visible' : 'none' },
+						paint: {
+							'raster-saturation': -0.82,
+							'raster-brightness-min': 0.22,
+							'raster-contrast': -0.15
+						}
 					},
 					{
 						id: 'basemap-streets',
@@ -856,7 +855,7 @@
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<!-- Search + live count -->
 				<search
-					class="pointer-events-auto flex h-11 w-full items-center gap-2 rounded-xl border border-border bg-surface/92 px-3 shadow-(--shadow-sm) backdrop-blur-md sm:w-80"
+					class="pointer-events-auto flex h-11 w-full items-center gap-2 rounded-xl border border-border bg-surface/92 px-3 shadow-(--shadow-sm) backdrop-blur-md sm:w-[340px]"
 				>
 					<Search class="h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
 					<label for="map-search-input" class="visually-hidden">Buscar puntos en el mapa</label>
@@ -864,7 +863,7 @@
 						id="map-search-input"
 						type="search"
 						bind:value={searchQuery}
-						placeholder="Buscar por comentario o categoría…"
+						placeholder="Buscar puntos o categorías…"
 						class="min-w-0 flex-1 border-0 bg-transparent text-sm text-ink placeholder:text-ink-subtle focus:outline-none"
 					/>
 					<span
@@ -1075,7 +1074,7 @@
 
 		<!-- Bottom-Left Basemap Switcher & Coordinates -->
 		{#if viewMode === 'map'}
-			<div class="pointer-events-none absolute bottom-10 left-3 z-20 flex flex-col items-start gap-2 sm:bottom-11 sm:left-4">
+			<div class="pointer-events-none absolute bottom-12 left-3 z-20 flex flex-col items-start gap-2 sm:bottom-12 sm:left-4">
 				<div
 					role="group"
 					aria-label="Estilo de mapa base"
