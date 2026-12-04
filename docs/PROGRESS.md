@@ -1,6 +1,6 @@
 # Estado de implementación
 
-**Estado:** fases 0, 1, 2 y 3 implementadas + rediseño UI/UX y mapa en Encarnación verificados localmente; fases 4 a 6 pendientes.
+**Estado:** núcleo `v1.0` en estado 100 % virgen, con mapa vectorial vivo, CSP/SW endurecidos, scripts de backup/restauración y `README.md` de producción listos; iteración `v1.1` (F4–F5) planificada.
 
 | Fase | Estado | Evidencia |
 |---|---|---|

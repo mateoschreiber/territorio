@@ -40,8 +40,6 @@ pub struct MarkerTypesListResponse {
 
 #[derive(Deserialize)]
 pub struct CreateMarkerTypeRequest {
-    #[serde(default)]
-    pub seed_default: bool,
     pub slug: Option<String>,
     pub label: Option<String>,
     pub icon: Option<String>,
@@ -261,22 +259,6 @@ fn slugify_label(label: &str) -> String {
     }
 }
 
-pub fn default_villa_candida_marker_types()
--> Vec<(&'static str, &'static str, &'static str, &'static str, i32)> {
-    vec![
-        ("parque_infantil", "Parque infantil", "trees", "#6ED0CE", 1),
-        ("gym", "Gym", "dumbbell", "#E987A6", 2),
-        ("bano", "Baño", "bath", "#91CCE0", 3),
-        ("anfiteatro", "Anfiteatro", "theater", "#ECA1C6", 4),
-        ("pergola", "Pérgola", "tent", "#ECD4A4", 5),
-        ("kiosko", "Kiosko", "store", "#EDB474", 6),
-        ("parrilla", "Parrilla", "flame", "#FA9486", 7),
-        ("huerta", "Huerta", "sprout", "#C7DDA5", 8),
-        ("explanada", "Explanada", "square", "#F5F35D", 9),
-        ("cancha", "Cancha", "trophy", "#FFA283", 10),
-    ]
-}
-
 async fn fetch_marker_types(
     pool: &sqlx::PgPool,
     project_id: Uuid,
@@ -330,90 +312,61 @@ pub async fn create_marker_type(
     ensure_project_access(&state.pool, &admin, project_id).await?;
 
     let mut tx = state.pool.begin().await?;
-    if payload.seed_default {
-        for (slug, label, icon, color, sort_order) in default_villa_candida_marker_types() {
-            sqlx::query(
-                r#"
-                INSERT INTO marker_types (project_id, slug, label, icon, color, sort_order)
-                VALUES ($1, $2, $3, $4, $5, $6)
-                ON CONFLICT (project_id, slug) DO NOTHING
-                "#,
+    let label = payload
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 80)
+        .ok_or_else(|| {
+            AppError::unprocessable(
+                "invalid_label",
+                "La etiqueta debe tener entre 1 y 80 caracteres.",
             )
-            .bind(project_id)
-            .bind(slug)
-            .bind(label)
-            .bind(icon)
-            .bind(color)
-            .bind(sort_order)
-            .execute(&mut *tx)
-            .await?;
-        }
-        record_audit(
-            &mut *tx,
-            Some(admin.id),
-            "marker_type.seeded_defaults",
-            "project",
-            Some(project_id),
-            json!({ "template": "villa_candida_10" }),
-        )
-        .await?;
-    } else {
-        let label = payload
-            .label
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.chars().count() <= 80)
-            .ok_or_else(|| {
-                AppError::unprocessable(
-                    "invalid_label",
-                    "La etiqueta debe tener entre 1 y 80 caracteres.",
-                )
-            })?
-            .to_string();
-        let slug = match &payload.slug {
-            Some(s) => validate_slug(s)?,
-            None => slugify_label(&label),
-        };
-        let color = validate_hex_color(payload.color.as_deref().unwrap_or("#1F5C45"))?;
-        let icon = payload
-            .icon
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 32)
-            .unwrap_or("map-pin")
-            .to_string();
-        let sort_order = payload.sort_order.unwrap_or(0).clamp(0, 9999);
-        let max_photos = payload.max_photos.unwrap_or(5).clamp(0, 10);
+        })?
+        .to_string();
+    let slug = match &payload.slug {
+        Some(s) => validate_slug(s)?,
+        None => slugify_label(&label),
+    };
+    let color = validate_hex_color(payload.color.as_deref().unwrap_or("#1F5C45"))?;
+    let icon = payload
+        .icon
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 32)
+        .unwrap_or("map-pin")
+        .to_string();
+    let sort_order = payload.sort_order.unwrap_or(0).clamp(0, 9999);
+    let max_photos = payload.max_photos.unwrap_or(5).clamp(0, 10);
 
-        let mt_id: Uuid = sqlx::query_scalar(
-            r#"
-            INSERT INTO marker_types (project_id, slug, label, icon, color, sort_order, require_photo, require_comment, max_photos)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-            RETURNING id
-            "#,
-        )
-        .bind(project_id)
-        .bind(&slug)
-        .bind(&label)
-        .bind(&icon)
-        .bind(&color)
-        .bind(sort_order)
-        .bind(payload.require_photo.unwrap_or(false))
-        .bind(payload.require_comment.unwrap_or(false))
-        .bind(max_photos)
-        .fetch_one(&mut *tx)
-        .await?;
+    let mt_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO marker_types (project_id, slug, label, icon, color, sort_order, require_photo, require_comment, max_photos)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        RETURNING id
+        "#,
+    )
+    .bind(project_id)
+    .bind(&slug)
+    .bind(&label)
+    .bind(&icon)
+    .bind(&color)
+    .bind(sort_order)
+    .bind(payload.require_photo.unwrap_or(false))
+    .bind(payload.require_comment.unwrap_or(false))
+    .bind(max_photos)
+    .fetch_one(&mut *tx)
+    .await?;
 
-        record_audit(
-            &mut *tx,
-            Some(admin.id),
-            "marker_type.created",
-            "marker_type",
-            Some(mt_id),
-            json!({ "project_id": project_id, "slug": slug }),
-        )
-        .await?;
-    }
+    record_audit(
+        &mut *tx,
+        Some(admin.id),
+        "marker_type.created",
+        "marker_type",
+        Some(mt_id),
+        json!({ "project_id": project_id, "slug": slug }),
+    )
+    .await?;
 
     tx.commit().await?;
     let marker_types = fetch_marker_types(&state.pool, project_id).await?;

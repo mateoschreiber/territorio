@@ -167,7 +167,7 @@ export const api = {
 			request<FormDetailResponse>(`/projects/${projectId}/forms/${formId}`),
 		create: (
 			projectId: string,
-			payload: { title?: string; description?: string; template?: 'villa_candida' }
+			payload: { title?: string; description?: string }
 		) =>
 			request<FormDetailResponse>(`/projects/${projectId}/forms`, {
 				method: 'POST',
@@ -257,11 +257,6 @@ export const api = {
 	markerTypes: {
 		list: (projectId: string) =>
 			request<{ marker_types: MarkerTypeDto[] }>(`/projects/${projectId}/marker-types`),
-		seedDefault: (projectId: string) =>
-			request<{ marker_types: MarkerTypeDto[] }>(`/projects/${projectId}/marker-types`, {
-				method: 'POST',
-				body: JSON.stringify({ seed_default: true })
-			}),
 		create: (
 			projectId: string,
 			payload: {

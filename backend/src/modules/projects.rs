@@ -275,12 +275,12 @@ pub fn merge_and_validate_project_config(
         if let Some(basemap) = map_obj.get("basemap") {
             if basemap
                 .as_str()
-                .map(|b| !matches!(b, "editorial" | "streets" | "satellite"))
+                .map(|b| !matches!(b, "vibrant" | "streets" | "satellite" | "editorial"))
                 .unwrap_or(true)
             {
                 return Err(AppError::unprocessable(
                     "invalid_map_config",
-                    "config.map.basemap debe ser 'editorial', 'streets' o 'satellite'.",
+                    "config.map.basemap debe ser 'vibrant', 'streets' o 'satellite'.",
                 ));
             }
         }

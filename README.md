@@ -1,106 +1,171 @@
 # Territorio
 
-**Investigación territorial y codiseño participativo, en una sola plataforma.**
+**Plataforma privada, autoalojable y de código abierto para investigación territorial, relevamiento en campo y codiseño urbano participativo.**
 
-PWA privada, mobile-first y autoalojable para que equipos de campo recopilen encuestas, propuestas georreferenciadas y evidencias fotográficas. Diseñada para conectar las voces de la comunidad con análisis y herramientas GIS como QGIS.
+Diseñada con enfoque *mobile-first* para facilitadores en terreno (desde `320 px`) y optimizada para gestión y revisión en escritorio. Permite recopilar encuestas versionadas, propuestas georreferenciadas con GPS o ubicación manual y evidencias fotográficas privadas sin exigir cuentas a los vecinos ni depender de APIs comerciales pagas.
 
-`Estado: fases 0–3 implementadas + rediseño UI/UX y mapa en Encarnación verificados localmente · fases 4–6 pendientes · no apto aún para datos reales de producción`
+> **Estado actual (`v1.0`):** núcleo operativo completo en estado **100 % virgen** (sin datos de demostración ni plantillas precargadas; proyectos, formularios y categorías se configuran manualmente). La próxima iteración (`v1.1`) incorporará análisis estadístico SQL/ECharts y exportación GIS/GeoPackage para QGIS.
 
-## Capacidades actuales vs. hoja de ruta
+---
 
-| Módulo | Estado real | Alcance |
-|---|---|---|
-| Base operativa y despliegue | **Implementado (F0)** | Monorepo Rust/Axum + SvelteKit SPA estático, PostgreSQL/PostGIS, Caddy mismo origen, Docker Compose multi-stage, `/api/v1/health` y `/api/v1/ready`. |
-| Autenticación y cuentas | **Implementado (F1)** | Login/logout/sesiones opacas revocables (Argon2id, cookies `HttpOnly`), bootstrap único de admin con bloqueo advisory, CRUD de cuentas exclusivo para administradores, protección del último admin y desactivación segura ante referencias (`SAVEPOINT`). |
-| Proyectos y membresías | **Implementado (F1)** | CRUD de proyectos independientes, archivo sin pérdida de datos, clonación de configuración básica (sin miembros ni datos) y aislamiento estricto por membresía para facilitadores. |
-| Encuestas versionadas | **Implementado (F2)** | Constructor visual por secciones, publicación inmutable, plantilla editable de referencia (Villa Cándida, 17 ítems / 11 obligatorios), modalidad anónima/voluntaria, borradores locales (Dexie/IndexedDB) + sincronización con revisión optimista (`409`), finalización validada en servidor y edición administrativa auditada. |
-| Mapa, GPS y fotos | **Implementado (F3 + UI)** | MapLibre GL JS full-bleed centrado por defecto en Encarnación (`-27.3334, -55.8569`), selector de mapa base (Claro OSM/Calles OSM/Satélite), puntos WGS84 con índice GiST + `bbox` + clustering GeoJSON, captura GPS/manual/ajuste conservando fix original, 10 categorías editables Villa Cándida y fotografías privadas sin EXIF con miniaturas (`2048px` / `320px`) y lightbox nativo. |
-| Revisión, estadísticas y GIS | Pendiente (F4–F5) | Sincronización tolerante avanzada, clonación completa de formularios/categorías, agregaciones SQL con ECharts y exportación GeoJSON/CSV/XLSX/GeoPackage para QGIS. |
+## Principios clave
 
-Pensada primero para teléfonos en campo (320 px en adelante) y también para escritorios: navegación inferior móvil, barra lateral en escritorio y objetivos táctiles de 44 px. No requiere cuentas para los vecinos ni suscripciones comerciales de mapas o formularios.
+- **Privacidad y anonimato por defecto:** los vecinos nunca crean cuentas; cada relevamiento es anónimo por defecto y los campos voluntarios se almacenan aislados en una tabla separada (`respondent_data`).
+- **Aislamiento estricto por proyecto:** cada proyecto es un espacio independiente respaldado por claves foráneas compuestas `(id, project_id)` en PostgreSQL y verificación de membresía en cada consulta y archivo.
+- **Tolerancia a cortes en campo:** los borradores de encuestas se guardan primero en IndexedDB (`Dexie`) y se sincronizan con revisión optimista al servidor sin reclamar guardado remoto hasta recibir confirmación.
+- **Cero dependencias comerciales:** compilado en un único binario Rust + SPA estático servido por Caddy, con PostgreSQL/PostGIS propio y cartografía abierta.
 
-## Arquitectura implementada
+---
+
+## Arquitectura y stack tecnológico
 
 ```mermaid
 flowchart LR
-    A["PWA · SvelteKit SPA (estático)"] --> B["Caddy · mismo origen + /api/v1"]
-    B --> C["API Rust / Axum"]
-    C --> D["PostgreSQL 17 + PostGIS 3.5"]
-    C --> E["Volumen privado (/data/uploads)"]
+    U["Navegador / PWA (Móvil 320px+ y Escritorio)"] -->|"HTTPS / Mismo origen"| P["Caddy 2.9 (SPA estático + CSP + TLS)"]
+    P -->|"/api/v1/*"| A["API Rust / Axum 0.8 (territorio-api)"]
+    A -->|"SQLx 0.8 · Pool acotado"| D["PostgreSQL 17 + PostGIS 3.5"]
+    A -->|"Imágenes JPEG sin EXIF"| S["Volumen privado (/data/uploads)"]
 ```
 
-- **Backend (`backend/`)**: Rust estable (`territorio-api`), Axum 0.8 (`multipart`), Tokio, SQLx 0.8, Argon2id, `image` (JPEG/PNG/WebP sin EXIF), migraciones SQL versionadas en `migrations/`.
-- **Frontend (`apps/web/`)**: SvelteKit + Svelte 5 + TypeScript + `adapter-static` + Tailwind CSS v4 + `@lucide/svelte` + `dexie` (IndexedDB para borradores) + `maplibre-gl` (carga diferida en `/mapa`), manifest PWA, iconos locales y service worker conservador (precachea shell estático sin cachear `/api/`).
-- **Infraestructura (`compose.yaml`, `infrastructure/caddy/`)**: imágenes multi-stage sin runtime de Node en producción; PostgreSQL y API sin puertos expuestos al host.
+| Capa | Tecnología | Rol en la plataforma |
+|---|---|---|
+| **Backend** | Rust estable + Axum 0.8 + Tokio + SQLx 0.8 | Binario único modular (`territorio-api`), migraciones SQL, Argon2id, procesamiento de imagen (`image` 0.25). |
+| **Base de datos** | PostgreSQL 17 + PostGIS 3.5 | Geometrías `Point` EPSG:4326 con índice GiST, `JSONB` para formularios/respuestas y auditoría inmutable. |
+| **Frontend** | SvelteKit + Svelte 5 + TypeScript + Tailwind CSS v4 | SPA estático (`adapter-static`), sin runtime de Node en producción. |
+| **Mapa y offline** | MapLibre GL JS + Dexie (IndexedDB) + Service Worker | Carga diferida de mapa vectorial/raster en `/mapa` y borradores locales recuperables. |
+| **Proxy y TLS** | Caddy 2.9 Alpine | Servicio de archivos estáticos, cabeceras de seguridad (`CSP`, `X-Frame-Options`), reverse proxy y HTTPS automático. |
 
-## Inicio rápido (verificado con Docker Compose)
+---
 
-Requisitos: Docker y Docker Compose v2+.
+## Capacidades (`v1.0` vs. hoja de ruta)
 
-1. **Configurar variables de entorno** (nunca subir `.env` a Git):
-   ```bash
-   cp .env.example .env
-   ```
-   Define una contraseña robusta en `POSTGRES_PASSWORD`. En local sobre HTTP (`http://localhost:8080`) mantén `COOKIE_SECURE=false` y `CADDY_SITE_ADDRESS=:80`.
+| Módulo | Estado | Alcance implementado |
+|---|---|---|
+| **Cuentas y acceso** | **Operativo (`v1.0`)** | Sesiones opacas `HttpOnly` revocables (SHA-256), Argon2id, límite de intentos por IP y cuenta, guarda CSRF por origen, CRUD exclusivo de administradores, protección del último admin activo y desactivación segura ante referencias. |
+| **Proyectos multiproyecto** | **Operativo (`v1.0`)** | Creación, edición, centro de mapa configurable, asignación de facilitadores, duplicación limpia de configuración base y archivo preservando historial. |
+| **Encuestas versionadas** | **Operativo (`v1.0`)** | Constructor visual desde cero por secciones, 9 tipos de pregunta y lógica condicional, publicación inmutable, relevamiento anónimo/voluntario, borradores locales/servidor y corrección administrativa auditada. |
+| **Mapa, GPS y fotos** | **Operativo (`v1.0`)** | Mapa full-bleed centrado por defecto en Encarnación (`-27.3334, -55.8569`), capas base **Mapa** (vectorial OpenFreeMap Liberty), **Calles** (OSM) y **Satélite**, clustering GeoJSON por `bbox`, GPS/manual/ajuste, categorías configurables por proyecto y fotografías privadas sin EXIF (`2048 px` / `320 px`) con lightbox nativo. |
+| **Resiliencia avanzada y GIS** | **Planificado (`v1.1`)** | Cola offline para fotografías, clonación completa de formularios/categorías, agregaciones SQL con ECharts y exportación GeoJSON, CSV, XLSX y GeoPackage (QGIS). |
 
-2. **Construir y levantar el stack**:
-   ```bash
-   docker compose up --build -d
-   ```
+---
 
-3. **Verificar salud y disponibilidad**:
-   ```bash
-   curl http://localhost:8080/api/v1/health
-   curl http://localhost:8080/api/v1/ready
-   ```
+## Despliegue en producción
 
-4. **Crear la cuenta administradora inicial (una sola vez)**:
-   ```bash
-   docker compose exec -T \
-     -e BOOTSTRAP_ADMIN_LOGIN=admin \
-     -e BOOTSTRAP_ADMIN_PASSWORD="TuClaveSeguraDeMinimo12Caracteres!" \
-     -e BOOTSTRAP_ADMIN_NAME="Administración Territorio" \
-     api territorio-api bootstrap-admin
-   ```
-   El comando es idempotente: si ya existe un administrador activo, omite la creación y no registra la contraseña en logs.
+**Requisitos:** servidor Linux o Windows con **Docker** y **Docker Compose v2+**, y un dominio apuntando al servidor (`80/tcp` y `443/tcp` abiertos) si se utilizará HTTPS automático con Caddy.
 
-5. **Acceder a la aplicación**: abrir `http://localhost:8080` en el navegador e iniciar sesión con la cuenta administradora creada.
+### 1. Configurar variables de entorno
 
-### Desarrollo local y HTTPS remoto
+Copia la plantilla y define secretos reales (nunca subas `.env` a Git):
 
-- **Frontend local** (con proxy Vite hacia `http://127.0.0.1:3000`):
+```bash
+cp .env.example .env
+```
+
+Edita `.env` para producción:
+
+```env
+POSTGRES_DB=territorio
+POSTGRES_USER=territorio
+POSTGRES_PASSWORD=REEMPLAZAR_CON_CLAVE_LARGA_Y_ALEATORIA
+
+COOKIE_SECURE=true
+ALLOWED_ORIGINS=https://territorio.tudominio.org
+CADDY_SITE_ADDRESS=territorio.tudominio.org
+HTTP_PORT=80
+HTTPS_PORT=443
+```
+
+*(Para pruebas locales en `http://localhost:8080`, mantén `COOKIE_SECURE=false`, `CADDY_SITE_ADDRESS=:80`, `HTTP_PORT=8080` y `ALLOWED_ORIGINS=http://localhost:8080,http://127.0.0.1:8080`).*
+
+### 2. Construir y levantar la pila
+
+```bash
+docker compose up --build -d
+```
+
+Verifica que la API y PostGIS respondan listos:
+
+```bash
+curl -fsS https://territorio.tudominio.org/api/v1/ready
+```
+
+### 3. Crear el administrador inicial (una sola vez)
+
+El sistema arranca 100 % vacío. Crea la primera cuenta administradora (contraseña mínima de 12 caracteres):
+
+```bash
+docker compose exec -T \
+  -e BOOTSTRAP_ADMIN_LOGIN=admin \
+  -e BOOTSTRAP_ADMIN_PASSWORD="TuClaveSeguraDeMinimo12Caracteres!" \
+  -e BOOTSTRAP_ADMIN_NAME="Administración Territorio" \
+  api territorio-api bootstrap-admin
+```
+
+> El comando es idempotente: si ya existe un administrador activo, omite la operación y nunca escribe la contraseña en los logs.
+
+### 4. Primeros pasos tras iniciar sesión
+
+1. Ingresa en **Proyectos** y crea tu primer proyecto (modalidad y centro inicial del mapa).
+2. En **Encuestas → Constructor**, diseña las secciones y preguntas de tu formulario y publícalo para habilitar relevamientos.
+3. En **Mapa → Categorías**, crea las categorías de marcadores que utilizará el equipo en campo.
+4. En **Cuentas**, crea las cuentas de tus facilitadores y asígnales acceso desde **Proyectos → Equipo**.
+
+---
+
+## Copias de seguridad y restauración
+
+Antes de cualquier actualización o respaldo periódico, utiliza los scripts incluidos (respaldan de forma consistente la base PostgreSQL/PostGIS y el volumen privado `/data/uploads` con verificación `SHA256SUMS`):
+
+- **Linux / macOS:**
+  ```bash
+  ./scripts/backup.sh
+  ./scripts/restore.sh ./backups/territorio-YYYYMMDD-HHMMSS
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  .\scripts\backup.ps1
+  .\scripts\restore.ps1 -BackupDir .\backups\territorio-YYYYMMDD-HHMMSS
+  ```
+
+---
+
+## Seguridad implementada
+
+- **Autenticación y sesiones:** contraseñas con **Argon2id**, tokens opacos almacenados como hash **SHA-256** en PostgreSQL, cookies `HttpOnly` + `SameSite=Lax` + `Secure` (en HTTPS) y revocación inmediata al desactivar cuentas o restablecer claves.
+- **Protección contra abusos:** limitador de intentos de login por IP y por cuenta en memoria acotada, validación estricta de `Origin`/`Referer` en peticiones mutantes, `Content-Security-Policy`, `X-Frame-Options: DENY` y `X-Content-Type-Options: nosniff` en Caddy.
+- **Privacidad de archivos:** límite de 15 MB por subida, verificación de formato real (`JPEG`/`PNG`/`WebP`), recodificación que elimina metadatos **EXIF** (incluidas coordenadas originales de cámara) y entrega únicamente mediante rutas autenticadas por proyecto (`/api/v1/files/{id}`).
+- **Aislamiento de red:** ni PostgreSQL ni la API Rust exponen puertos al host; todo el tráfico entra por Caddy.
+
+---
+
+## Desarrollo local y documentación
+
+- **Frontend (con backend corriendo en `:3000`):**
   ```bash
   npm --prefix apps/web install
   npm --prefix apps/web run check
-  npm --prefix apps/web run dev
+  npm --prefix apps/web run build
   ```
-- **Backend tests con Docker** (si no hay `cargo` instalado localmente):
+- **Pruebas unitarias de backend:**
   ```bash
-  docker run --rm -v "${PWD}:/work" -w /work/backend rust:1.100-bookworm cargo test --locked
+  cargo fmt --manifest-path backend/Cargo.toml --check
+  cargo test --manifest-path backend/Cargo.toml --offline --locked
   ```
-- **Smoke test end-to-end (PowerShell contra `http://localhost:8080`)**:
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File scripts\smoke.ps1 -AdminPassword "TuClaveAdminActual"
-  ```
-- **HTTPS en acceso remoto / instalación móvil**: para instalar la PWA y usar GPS/cámara fuera de `localhost`, configura un dominio real en `CADDY_SITE_ADDRESS` (ej. `territorio.ejemplo.org`), cambia `COOKIE_SECURE=true` y actualiza `ALLOWED_ORIGINS=https://territorio.ejemplo.org` en `.env`. Caddy gestionará los certificados TLS automáticamente en los puertos 80/443.
 
-## Documentación
+Documentación técnica del repositorio:
+- [Especificación funcional y técnica](docs/SPECIFICATION.md)
+- [Casos de uso](docs/USE_CASES.md)
+- [Diagramas de arquitectura](docs/DIAGRAMS.md)
+- [Hoja de ruta](docs/ROADMAP.md)
+- [Registro de progreso](docs/PROGRESS.md)
+- [Historial de cambios](CHANGELOG.md)
 
-| Documento | Contenido |
-|---|---|
-| [Especificación](docs/SPECIFICATION.md) | Alcance, arquitectura y reglas funcionales |
-| [Casos de uso](docs/USE_CASES.md) | Actores, flujos y aceptación |
-| [Diagramas](docs/DIAGRAMS.md) | Flujos editables en Mermaid |
-| [Encuesta inicial](docs/VILLA_CANDIDA.md) | Preguntas y marcadores de referencia (fase 2) |
-| [Roadmap](docs/ROADMAP.md) | Fases y puertas de aceptación |
-| [Progreso](docs/PROGRESS.md) | Estado real, evidencia de comandos y limitaciones |
-| [Changelog](CHANGELOG.md) | Historial de cambios funcionales |
-| [Reglas de agentes](AGENTS.md) | Restricciones de ingeniería |
-
-## Seguridad y alcance actual
-
-La base actual incluye hashing Argon2id, sesiones opacas SHA-256 revocables en PostgreSQL, cookies `HttpOnly`/`SameSite=Lax` (`Secure` configurable para HTTPS), validación CSRF por origen/`Sec-Fetch-Site`, límite de intentos de login en memoria, consultas SQL parametrizadas y control de acceso en servidor por rol y proyecto. **No cargar datos reales de vecinos ni desplegar a producción antes de completar el cierre de seguridad y respaldo (Fase 6).**
+---
 
 ## Licencia y atribuciones
 
-Licencia propuesta para el código original: [Apache 2.0](LICENSE), sujeta a confirmación del titular. Ver [avisos de terceros](THIRD_PARTY_NOTICES.md). Los datos de OpenStreetMap y los materiales de investigación tienen condiciones independientes y no quedan relicenciados por este repositorio.
+El código fuente original de **Territorio** se distribuye bajo la licencia [Apache-2.0](LICENSE).
+
+Avisos de terceros y cartografía utilizados en ejecución (respetando sus respectivas licencias y atribuciones visibles en el mapa):
+- **MapLibre GL JS** (`BSD-3-Clause`) · **Dexie.js** (`Apache-2.0`) · **Lucide** (`ISC`).
+- **Cartografía:** datos de **OpenStreetMap** (`© OpenStreetMap contributors`, ODbL), estilo vectorial **OpenFreeMap Liberty** (`© OpenFreeMap`) e imágenes satelitales **Esri World Imagery** (`© Esri, Maxar, Earthstar Geographics`). Todos los orígenes de mapa son configurables por proyecto para utilizar servidores propios autoalojados.

@@ -79,7 +79,7 @@ export interface UserDto {
 export interface ProjectMapConfig {
 	center?: [number, number];
 	zoom?: number;
-	basemap?: 'editorial' | 'streets' | 'satellite';
+	basemap?: 'vibrant' | 'streets' | 'satellite' | 'editorial';
 	tile_url?: string;
 	attribution?: string;
 }

@@ -526,7 +526,7 @@
 				required
 				minlength="2"
 				maxlength="160"
-				placeholder="Ej. Villa Cándida — Encarnación"
+				placeholder="Ej. Barrio Centro — Encarnación"
 				class="touch-target w-full rounded-xl border border-border bg-canvas px-3.5 text-sm text-ink focus:border-brand focus:bg-surface"
 			/>
 		</div>

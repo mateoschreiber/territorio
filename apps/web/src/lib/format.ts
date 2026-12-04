@@ -10,27 +10,37 @@ import type {
 export const DEFAULT_MAP_CENTER: [number, number] = [-55.8569, -27.3334];
 export const DEFAULT_MAP_ZOOM = 14;
 
-export type BasemapId = 'editorial' | 'streets' | 'satellite';
+export type BasemapId = 'vibrant' | 'streets' | 'satellite';
 
 export const BASEMAPS: Record<
 	BasemapId,
-	{ id: BasemapId; label: string; tileUrl: string; attribution: string }
+	{
+		id: BasemapId;
+		label: string;
+		kind: 'vector' | 'raster';
+		styleUrl?: string;
+		tileUrl?: string;
+		attribution: string;
+	}
 > = {
-	editorial: {
-		id: 'editorial',
-		label: 'Claro',
-		tileUrl: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-		attribution: '© OpenStreetMap contributors'
+	vibrant: {
+		id: 'vibrant',
+		label: 'Mapa',
+		kind: 'vector',
+		styleUrl: 'https://tiles.openfreemap.org/styles/liberty',
+		attribution: '© OpenFreeMap · © OpenStreetMap contributors'
 	},
 	streets: {
 		id: 'streets',
 		label: 'Calles',
+		kind: 'raster',
 		tileUrl: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
 		attribution: '© OpenStreetMap contributors'
 	},
 	satellite: {
 		id: 'satellite',
 		label: 'Satélite',
+		kind: 'raster',
 		tileUrl:
 			'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
 		attribution: '© Esri, Maxar, Earthstar Geographics'

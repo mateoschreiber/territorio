@@ -14,7 +14,8 @@ node_modules/
 /apps/web/.vite/
 npm-debug.log*
 
-# Local runtime data & OS files
+# Local runtime data, backups & OS files
 /data/
+/backups/
 .DS_Store
 Thumbs.db

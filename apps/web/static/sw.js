@@ -1,10 +1,16 @@
-// Territorio — Service Worker básico (Fase 2)
-// Cachea únicamente recursos estáticos del shell de la aplicación. Nunca cachea respuestas privadas de /api/.
+// Territorio — Service Worker de producción (v3)
+// Cachea únicamente activos inmutables e iconos del shell.
+// Toda navegación HTML usa network-first y nunca se cachean respuestas privadas de /api/.
 
-const CACHE_NAME = 'territorio-shell-v2';
-const STATIC_ASSETS = [
-  '/',
+const CACHE_NAME = 'territorio-shell-v3';
+const PRECACHE_ASSETS = [
   '/index.html',
+  '/manifest.webmanifest',
+  '/icons/icon.svg',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png'
+];
+const CACHE_FIRST_ASSETS = [
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/icons/icon-192.png',
@@ -13,7 +19,7 @@ const STATIC_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_ASSETS)).then(() => self.skipWaiting())
   );
 });
 
@@ -34,7 +40,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
-  if (url.pathname.startsWith('/_app/immutable/') || STATIC_ASSETS.includes(url.pathname)) {
+  if (url.pathname.startsWith('/_app/immutable/') || CACHE_FIRST_ASSETS.includes(url.pathname)) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
@@ -51,7 +57,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (request.mode === 'navigate') {
+  if (request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
     event.respondWith(
       fetch(request)
         .then((response) => {

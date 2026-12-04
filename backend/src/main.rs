@@ -252,7 +252,7 @@ mod tests {
     };
     use crate::modules::forms::{
         ConditionOperator, ConditionRule, FormQuestion, FormSchema, FormSection, QuestionOption,
-        QuestionType, validate_answers, validate_form_schema, villa_candida_template,
+        QuestionType, validate_answers, validate_form_schema,
     };
     use crate::modules::projects::merge_and_validate_project_config;
     use serde_json::json;
@@ -359,20 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn villa_candida_template_and_conditional_answers() {
-        let schema = villa_candida_template();
-        assert_eq!(schema.sections.len(), 6);
-        let total_q: usize = schema.sections.iter().map(|s| s.questions.len()).sum();
-        let required_q: usize = schema
-            .sections
-            .iter()
-            .flat_map(|s| s.questions.iter())
-            .filter(|q| q.required)
-            .count();
-        assert_eq!(total_q, 17);
-        assert_eq!(required_q, 11);
-        assert!(validate_form_schema(&schema, true).is_ok());
-
+    fn form_schema_and_conditional_answers() {
         let cond_schema = FormSchema {
             sections: vec![FormSection {
                 id: "sec_1".to_string(),

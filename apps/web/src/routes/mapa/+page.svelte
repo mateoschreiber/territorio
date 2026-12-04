@@ -13,7 +13,6 @@
 		X,
 		CheckCircle2,
 		AlertCircle,
-		Sparkles,
 		Pencil,
 		SlidersHorizontal,
 		Search,
@@ -51,7 +50,8 @@
 	let maplibreRef: MapLibreModule | null = null;
 
 	let viewMode = $state<'map' | 'list'>('map');
-	let activeBasemap = $state<BasemapId>('editorial');
+	let activeBasemap = $state<BasemapId>('vibrant');
+	let vectorFallbackTriggered = false;
 	let placingPin = $state(false);
 	let desktopPanel = $state<'none' | 'detail' | 'capture'>('none');
 	let mobileSheet = $state<'none' | 'detail' | 'capture'>('none');
@@ -136,9 +136,13 @@
 	}
 
 	onMount(async () => {
-		const cfgBasemap = session.activeProject?.config?.map?.basemap;
-		if (cfgBasemap && cfgBasemap in BASEMAPS) {
-			activeBasemap = cfgBasemap;
+		const cfgMap = session.activeProject?.config?.map;
+		if (cfgMap?.basemap === 'streets' || cfgMap?.basemap === 'satellite' || cfgMap?.basemap === 'vibrant') {
+			activeBasemap = cfgMap.basemap;
+		} else if (cfgMap?.tile_url) {
+			activeBasemap = 'streets';
+		} else {
+			activeBasemap = 'vibrant';
 		}
 		const pid = session.activeProjectId;
 		if (pid) {
@@ -189,16 +193,126 @@
 		}
 	});
 
+	function buildMapStyle(id: BasemapId): string | import('maplibre-gl').StyleSpecification {
+		if (id === 'vibrant' && BASEMAPS.vibrant.styleUrl) {
+			return BASEMAPS.vibrant.styleUrl;
+		}
+		const cfgMap = session.activeProject?.config?.map;
+		const isSatellite = id === 'satellite';
+		const tileUrl = isSatellite
+			? (BASEMAPS.satellite.tileUrl ?? '')
+			: (cfgMap?.tile_url ?? BASEMAPS.streets.tileUrl ?? '');
+		const attribution = isSatellite
+			? BASEMAPS.satellite.attribution
+			: (cfgMap?.attribution ?? BASEMAPS.streets.attribution);
+
+		return {
+			version: 8,
+			sources: {
+				'raster-base': {
+					type: 'raster',
+					tiles: [tileUrl],
+					tileSize: 256,
+					attribution
+				}
+			},
+			layers: [
+				{
+					id: 'raster-base-layer',
+					type: 'raster',
+					source: 'raster-base'
+				}
+			]
+		};
+	}
+
+	function attachFeatureLayers(map: MapInstance) {
+		if (map.getSource('territorio-features')) return;
+
+		map.addSource('territorio-features', {
+			type: 'geojson',
+			data: toGeoJsonCollection(visibleFeatures),
+			cluster: true,
+			clusterMaxZoom: 15,
+			clusterRadius: 48
+		});
+
+		map.addLayer({
+			id: 'clusters-halo',
+			type: 'circle',
+			source: 'territorio-features',
+			filter: ['has', 'point_count'],
+			paint: {
+				'circle-color': 'rgba(31, 92, 69, 0.24)',
+				'circle-radius': ['step', ['get', 'point_count'], 24, 25, 30, 100, 36]
+			}
+		});
+
+		map.addLayer({
+			id: 'clusters',
+			type: 'circle',
+			source: 'territorio-features',
+			filter: ['has', 'point_count'],
+			paint: {
+				'circle-color': '#1F5C45',
+				'circle-radius': ['step', ['get', 'point_count'], 17, 25, 22, 100, 27],
+				'circle-stroke-width': 2.5,
+				'circle-stroke-color': '#FFFFFF'
+			}
+		});
+
+		map.addLayer({
+			id: 'cluster-count',
+			type: 'symbol',
+			source: 'territorio-features',
+			filter: ['has', 'point_count'],
+			layout: {
+				'text-field': ['get', 'point_count_abbreviated'],
+				'text-size': 12
+			},
+			paint: {
+				'text-color': '#FFFFFF'
+			}
+		});
+
+		map.addLayer({
+			id: 'selected-point-ring',
+			type: 'circle',
+			source: 'territorio-features',
+			filter: [
+				'all',
+				['!', ['has', 'point_count']],
+				['==', ['get', 'id'], selectedFeature?.id ?? '']
+			],
+			paint: {
+				'circle-color': 'rgba(31, 92, 69, 0.24)',
+				'circle-radius': 17,
+				'circle-stroke-width': 2,
+				'circle-stroke-color': '#1F5C45'
+			}
+		});
+
+		map.addLayer({
+			id: 'unclustered-point',
+			type: 'circle',
+			source: 'territorio-features',
+			filter: ['!', ['has', 'point_count']],
+			paint: {
+				'circle-color': ['coalesce', ['get', 'markerColor'], '#1F5C45'],
+				'circle-radius': 9.5,
+				'circle-stroke-width': 2.5,
+				'circle-stroke-color': '#FFFFFF'
+			}
+		});
+	}
+
 	async function initMap() {
 		if (!mapContainer) return;
 		const mod = await import('maplibre-gl');
 		await import('maplibre-gl/dist/maplibre-gl.css');
 		maplibreRef = mod.default as unknown as MapLibreModule;
 
-		const cfgMap = session.activeProject?.config?.map;
 		const { center, zoom } = getProjectCenterAndZoom();
-		const streetsTileUrl = cfgMap?.tile_url ?? BASEMAPS.streets.tileUrl;
-		const streetsAttr = cfgMap?.attribution ?? BASEMAPS.streets.attribution;
 
 		viewCenterLon = center[0];
 		viewCenterLat = center[1];
@@ -210,186 +324,79 @@
 			center,
 			zoom,
 			attributionControl: false,
-			style: {
-				version: 8,
-				sources: {
-					streets: {
-						type: 'raster',
-						tiles: [streetsTileUrl],
-						tileSize: 256,
-						attribution: streetsAttr
-					},
-					satellite: {
-						type: 'raster',
-						tiles: [BASEMAPS.satellite.tileUrl],
-						tileSize: 256,
-						attribution: BASEMAPS.satellite.attribution
-					}
-				},
-				layers: [
-					{
-						id: 'basemap-editorial',
-						type: 'raster',
-						source: 'streets',
-						layout: { visibility: activeBasemap === 'editorial' ? 'visible' : 'none' },
-						paint: {
-							'raster-saturation': -0.82,
-							'raster-brightness-min': 0.22,
-							'raster-contrast': -0.15
-						}
-					},
-					{
-						id: 'basemap-streets',
-						type: 'raster',
-						source: 'streets',
-						layout: { visibility: activeBasemap === 'streets' ? 'visible' : 'none' }
-					},
-					{
-						id: 'basemap-satellite',
-						type: 'raster',
-						source: 'satellite',
-						layout: { visibility: activeBasemap === 'satellite' ? 'visible' : 'none' }
-					}
-				]
-			}
+			style: buildMapStyle(activeBasemap)
 		});
 
 		map.addControl(new maplibreRef.AttributionControl({ compact: true }), 'bottom-right');
 		map.addControl(new maplibreRef.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
 
-		map.on('load', () => {
-			map.addSource('territorio-features', {
-				type: 'geojson',
-				data: toGeoJsonCollection(visibleFeatures),
-				cluster: true,
-				clusterMaxZoom: 15,
-				clusterRadius: 48
-			});
-
-			map.addLayer({
-				id: 'clusters-halo',
-				type: 'circle',
-				source: 'territorio-features',
-				filter: ['has', 'point_count'],
-				paint: {
-					'circle-color': 'rgba(31, 92, 69, 0.22)',
-					'circle-radius': ['step', ['get', 'point_count'], 24, 25, 30, 100, 36]
-				}
-			});
-
-			map.addLayer({
-				id: 'clusters',
-				type: 'circle',
-				source: 'territorio-features',
-				filter: ['has', 'point_count'],
-				paint: {
-					'circle-color': '#1F5C45',
-					'circle-radius': ['step', ['get', 'point_count'], 17, 25, 22, 100, 27],
-					'circle-stroke-width': 2.5,
-					'circle-stroke-color': '#FFFFFF'
-				}
-			});
-
-			map.addLayer({
-				id: 'cluster-count',
-				type: 'symbol',
-				source: 'territorio-features',
-				filter: ['has', 'point_count'],
-				layout: {
-					'text-field': ['get', 'point_count_abbreviated'],
-					'text-size': 12
-				},
-				paint: {
-					'text-color': '#FFFFFF'
-				}
-			});
-
-			map.addLayer({
-				id: 'selected-point-ring',
-				type: 'circle',
-				source: 'territorio-features',
-				filter: ['all', ['!', ['has', 'point_count']], ['==', ['get', 'id'], '']],
-				paint: {
-					'circle-color': 'rgba(31, 92, 69, 0.22)',
-					'circle-radius': 17,
-					'circle-stroke-width': 2,
-					'circle-stroke-color': '#1F5C45'
-				}
-			});
-
-			map.addLayer({
-				id: 'unclustered-point',
-				type: 'circle',
-				source: 'territorio-features',
-				filter: ['!', ['has', 'point_count']],
-				paint: {
-					'circle-color': ['coalesce', ['get', 'markerColor'], '#1F5C45'],
-					'circle-radius': 9.5,
-					'circle-stroke-width': 2.5,
-					'circle-stroke-color': '#FFFFFF'
-				}
-			});
-
-			map.on('click', 'clusters', async (e) => {
-				const hits = map.queryRenderedFeatures(e.point, { layers: ['clusters'] });
-				const clusterId = hits[0]?.properties?.cluster_id;
-				if (clusterId === undefined) return;
-				const src = map.getSource('territorio-features') as import('maplibre-gl').GeoJSONSource;
-				const nextZoom = await src.getClusterExpansionZoom(clusterId);
-				const coords = (hits[0].geometry as GeoJSON.Point).coordinates as [number, number];
-				map.easeTo({ center: coords, zoom: nextZoom });
-			});
-
-			map.on('click', 'unclustered-point', (e) => {
-				if (placingPin) return;
-				const id = e.features?.[0]?.properties?.id;
-				const match = features.find((f) => f.id === id);
-				if (match) openFeatureDetail(match);
-			});
-
-			for (const layerId of ['clusters', 'unclustered-point']) {
-				map.on('mouseenter', layerId, () => {
-					map.getCanvas().style.cursor = 'pointer';
-				});
-				map.on('mouseleave', layerId, () => {
-					map.getCanvas().style.cursor = '';
-				});
-			}
-
-			map.on('move', () => {
-				const c = map.getCenter();
-				viewCenterLon = Number(c.lng.toFixed(5));
-				viewCenterLat = Number(c.lat.toFixed(5));
-			});
-
-			map.on('moveend', () => {
-				const c = map.getCenter();
-				if (placingPin) {
-					updateCaptureCenter(c.lng, c.lat);
-				}
-				if (moveDebounce) clearTimeout(moveDebounce);
-				moveDebounce = setTimeout(() => {
-					refreshFeatures();
-				}, 350);
-			});
-
+		map.on('style.load', () => {
+			attachFeatureLayers(map);
 			mapReady = true;
 			syncSourceData();
 			refreshFeatures();
+		});
+
+		map.on('error', () => {
+			if (activeBasemap === 'vibrant' && !vectorFallbackTriggered && !mapReady) {
+				vectorFallbackTriggered = true;
+				activeBasemap = 'streets';
+				map.setStyle(buildMapStyle('streets'));
+			}
+		});
+
+		map.on('click', 'clusters', async (e) => {
+			const hits = map.queryRenderedFeatures(e.point, { layers: ['clusters'] });
+			const clusterId = hits[0]?.properties?.cluster_id;
+			if (clusterId === undefined) return;
+			const src = map.getSource('territorio-features') as import('maplibre-gl').GeoJSONSource;
+			const nextZoom = await src.getClusterExpansionZoom(clusterId);
+			const coords = (hits[0].geometry as GeoJSON.Point).coordinates as [number, number];
+			map.easeTo({ center: coords, zoom: nextZoom });
+		});
+
+		map.on('click', 'unclustered-point', (e) => {
+			if (placingPin) return;
+			const id = e.features?.[0]?.properties?.id;
+			const match = features.find((f) => f.id === id);
+			if (match) openFeatureDetail(match);
+		});
+
+		for (const layerId of ['clusters', 'unclustered-point']) {
+			map.on('mouseenter', layerId, () => {
+				map.getCanvas().style.cursor = 'pointer';
+			});
+			map.on('mouseleave', layerId, () => {
+				map.getCanvas().style.cursor = '';
+			});
+		}
+
+		map.on('move', () => {
+			const c = map.getCenter();
+			viewCenterLon = Number(c.lng.toFixed(5));
+			viewCenterLat = Number(c.lat.toFixed(5));
+		});
+
+		map.on('moveend', () => {
+			const c = map.getCenter();
+			if (placingPin) {
+				updateCaptureCenter(c.lng, c.lat);
+			}
+			if (moveDebounce) clearTimeout(moveDebounce);
+			moveDebounce = setTimeout(() => {
+				refreshFeatures();
+			}, 350);
 		});
 
 		mapInstance = map;
 	}
 
 	function setBasemap(next: BasemapId) {
+		if (activeBasemap === next) return;
 		activeBasemap = next;
-		if (!mapInstance || !mapReady) return;
-		for (const id of Object.keys(BASEMAPS) as BasemapId[]) {
-			const layerId = `basemap-${id}`;
-			if (mapInstance.getLayer(layerId)) {
-				mapInstance.setLayoutProperty(layerId, 'visibility', id === next ? 'visible' : 'none');
-			}
-		}
+		if (!mapInstance) return;
+		mapReady = false;
+		mapInstance.setStyle(buildMapStyle(next));
 	}
 
 	function toGeoJsonCollection(list: GeoFeature[]): GeoJSON.FeatureCollection {
@@ -706,25 +713,6 @@
 	}
 
 	// --- Admin categories ---
-	async function seedDefaultCategories() {
-		const pid = session.activeProjectId;
-		if (!pid) return;
-		busy = true;
-		errorMessage = '';
-		try {
-			const res = await api.markerTypes.seedDefault(pid);
-			markerTypes = res.marker_types;
-			if (!captureMarkerTypeId && activeCategories.length > 0) {
-				captureMarkerTypeId = activeCategories[0].id;
-			}
-			successMessage = 'Categorías base cargadas.';
-		} catch (err) {
-			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudieron cargar.';
-		} finally {
-			busy = false;
-		}
-	}
-
 	async function handleCreateCategory(event: SubmitEvent) {
 		event.preventDefault();
 		const pid = session.activeProjectId;
@@ -788,7 +776,7 @@
 		</section>
 	</div>
 {:else}
-	<div class="relative h-full w-full overflow-hidden bg-[#e9e6dc]">
+	<div class="relative h-full w-full overflow-hidden bg-[#e6efe9]">
 		<!-- Full-bleed MapLibre Canvas -->
 		<div
 			bind:this={mapContainer}
@@ -1237,15 +1225,6 @@
 					<span class="text-xs font-medium text-ink-muted">
 						{markerTypes.length} {markerTypes.length === 1 ? 'categoría' : 'categorías'}
 					</span>
-					<button
-						type="button"
-						disabled={busy}
-						onclick={seedDefaultCategories}
-						class="inline-flex h-9 items-center gap-1.5 rounded-xl border border-brand-border bg-brand-soft px-3 text-xs font-semibold text-brand transition hover:bg-brand-soft/80 disabled:opacity-60"
-					>
-						<Sparkles class="h-3.5 w-3.5" aria-hidden="true" />
-						<span>Cargar base Villa Cándida</span>
-					</button>
 				</div>
 
 				<form onsubmit={handleCreateCategory} class="space-y-3 rounded-xl border border-border bg-canvas p-3.5">
@@ -1378,16 +1357,33 @@
 			<label for="capture-cat" class="mb-1.5 block text-xs font-semibold text-ink">
 				Categoría
 			</label>
-			<select
-				id="capture-cat"
-				bind:value={captureMarkerTypeId}
-				required
-				class="touch-target w-full rounded-xl border border-border bg-canvas px-3 text-sm text-ink focus:border-brand focus:bg-surface"
-			>
-				{#each activeCategories as cat (cat.id)}
-					<option value={cat.id}>{cat.label}</option>
-				{/each}
-			</select>
+			{#if activeCategories.length === 0}
+				<div class="rounded-xl border border-[#e7c9ae] bg-accent-soft px-3 py-2.5 text-xs text-accent">
+					Este proyecto aún no tiene categorías de mapa.
+					{#if session.isAdmin}
+						<button
+							type="button"
+							onclick={() => (categoriesModalOpen = true)}
+							class="ml-1 font-semibold underline"
+						>
+							Crear categoría
+						</button>
+					{:else}
+						Solicita a un administrador que cree al menos una categoría.
+					{/if}
+				</div>
+			{:else}
+				<select
+					id="capture-cat"
+					bind:value={captureMarkerTypeId}
+					required
+					class="touch-target w-full rounded-xl border border-border bg-canvas px-3 text-sm text-ink focus:border-brand focus:bg-surface"
+				>
+					{#each activeCategories as cat (cat.id)}
+						<option value={cat.id}>{cat.label}</option>
+					{/each}
+				</select>
+			{/if}
 		</div>
 
 		<div>

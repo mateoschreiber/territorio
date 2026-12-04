@@ -156,12 +156,11 @@ pub struct FormDetailResponse {
     pub versions: Vec<FormVersionDto>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct CreateFormRequest {
     pub title: Option<String>,
     #[serde(default)]
     pub description: String,
-    pub template: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -667,281 +666,6 @@ pub fn validate_answers(
     }
 }
 
-fn opt(id: &str, label: &str) -> QuestionOption {
-    QuestionOption {
-        id: id.to_string(),
-        label: label.to_string(),
-    }
-}
-
-fn rangos_a() -> Vec<QuestionOption> {
-    vec![
-        opt("r_0_3", "0 a 3 años"),
-        opt("r_4_8", "4 a 8 años"),
-        opt("r_9_12", "9 a 12 años"),
-        opt("r_13_18", "13 a 18 años"),
-        opt("r_19_25", "19 a 25 años"),
-        opt("r_26_35", "26 a 35 años"),
-        opt("r_36_45", "36 a 45 años"),
-        opt("r_46_55", "46 a 55 años"),
-        opt("r_56_65", "56 a 65 años"),
-        opt("r_66_75", "66 a 75 años"),
-        opt("r_75_mas", "+75 años"),
-    ]
-}
-
-fn base_question(id: &str, label: &str, qtype: QuestionType, required: bool) -> FormQuestion {
-    FormQuestion {
-        id: id.to_string(),
-        label: label.to_string(),
-        help_text: None,
-        question_type: qtype,
-        required,
-        options: Vec::new(),
-        allow_other: false,
-        scale_min: None,
-        scale_max: None,
-        scale_min_label: None,
-        scale_max_label: None,
-        min_value: None,
-        max_value: None,
-        condition: None,
-    }
-}
-
-pub fn villa_candida_template() -> FormSchema {
-    let mut q1 = base_question(
-        "zona_encuestado",
-        "Zona del encuestado",
-        QuestionType::SingleChoice,
-        true,
-    );
-    q1.options = vec![
-        opt(
-            "vecino_inmediato",
-            "Vecino inmediato (frente o hasta una cuadra)",
-        ),
-        opt("del_barrio", "Del barrio"),
-        opt(
-            "de_la_ciudad",
-            "De la ciudad (no del barrio pero usa el espacio)",
-        ),
-    ];
-
-    let mut q2 = base_question("genero", "Género", QuestionType::SingleChoice, false);
-    q2.options = vec![opt("hombre", "Hombre"), opt("mujer", "Mujer")];
-
-    let mut q3 = base_question(
-        "edades_mujeres",
-        "Edades mujeres del grupo familiar",
-        QuestionType::MultiChoice,
-        false,
-    );
-    q3.help_text = Some("Mide presencia de rangos en el grupo familiar.".to_string());
-    q3.options = rangos_a();
-
-    let mut q4 = base_question(
-        "edades_varones",
-        "Edades varones del grupo familiar",
-        QuestionType::MultiChoice,
-        false,
-    );
-    q4.help_text = Some("Mide presencia de rangos en el grupo familiar.".to_string());
-    q4.options = rangos_a();
-
-    let q5 = base_question(
-        "conocimiento_construccion",
-        "Conocimiento básico de construcción",
-        QuestionType::Boolean,
-        true,
-    );
-    let q6 = base_question(
-        "conocimiento_jardineria",
-        "Conocimiento básico de jardinería",
-        QuestionType::Boolean,
-        true,
-    );
-    let q7 = base_question(
-        "interes_autoconstruccion",
-        "Interés en autoconstrucción de equipamientos",
-        QuestionType::Boolean,
-        true,
-    );
-
-    let mut q8 = base_question(
-        "tipo_uso",
-        "Tipo de uso del espacio público",
-        QuestionType::SingleChoice,
-        false,
-    );
-    q8.options = vec![
-        opt("pasivo", "Pasivo (estancia, contemplación, tereré, charla)"),
-        opt(
-            "activo",
-            "Activo (actividad física, caminata, deporte, ejercicio)",
-        ),
-    ];
-
-    let mut q9 = base_question(
-        "frecuencia_visita",
-        "Frecuencia de visita",
-        QuestionType::SingleChoice,
-        true,
-    );
-    q9.options = vec![
-        opt("todos_los_dias", "Todos los días"),
-        opt("dia_por_medio", "Día de por medio"),
-        opt("fines_de_semana", "Fines de semana"),
-        opt("ocasionalmente", "Muy ocasionalmente"),
-    ];
-
-    let mut q10 = base_question(
-        "horario_visita",
-        "Horario de visita",
-        QuestionType::MultiChoice,
-        true,
-    );
-    q10.options = vec![
-        opt("primera_manana", "Primera hora de mañana"),
-        opt("manana", "Mañana"),
-        opt("siesta", "Siesta"),
-        opt("tardecita", "Tardecita"),
-        opt("noche", "Noche"),
-        opt("toda_hora", "A toda hora"),
-    ];
-
-    let mut q11 = base_question(
-        "equipamiento_esencial",
-        "Equipamiento que no debería faltar",
-        QuestionType::MultiChoice,
-        true,
-    );
-    q11.allow_other = true;
-    q11.options = vec![
-        opt("bancos", "Bancos"),
-        opt("bebederos", "Bebederos"),
-        opt("sombras_pergolas", "Zonas de sombra / pérgolas"),
-        opt("basureros", "Basureros"),
-        opt("gimnasio", "Gimnasio al aire libre"),
-        opt("parque_infantil", "Parque infantil"),
-        opt("huerto", "Huerto"),
-        opt("kioskos", "Casillas para pequeños kioskos"),
-        opt("banos", "Baños"),
-        opt("anfiteatro", "Anfiteatro al aire libre"),
-        opt("cerco_infantil", "Cerco perimetral infantil"),
-        opt("parrillas", "Parrillas"),
-    ];
-
-    let mut q12 = base_question(
-        "seguridad_sector",
-        "Seguridad del sector",
-        QuestionType::Scale,
-        true,
-    );
-    q12.scale_min = Some(1);
-    q12.scale_max = Some(5);
-    q12.scale_min_label = Some("Nada seguro".to_string());
-    q12.scale_max_label = Some("Muy seguro".to_string());
-
-    let mut q13 = base_question(
-        "iluminacion_zona",
-        "Iluminación de la zona",
-        QuestionType::Scale,
-        true,
-    );
-    q13.scale_min = Some(1);
-    q13.scale_max = Some(5);
-    q13.scale_min_label = Some("Muy oscuro".to_string());
-    q13.scale_max_label = Some("Bien iluminado".to_string());
-
-    let mut q14 = base_question(
-        "valor_vegetacion",
-        "Valor de vegetación existente",
-        QuestionType::Scale,
-        true,
-    );
-    q14.scale_min = Some(1);
-    q14.scale_max = Some(5);
-    q14.scale_min_label = Some("Nada valiosa".to_string());
-    q14.scale_max_label = Some("Muy valiosa".to_string());
-
-    let mut q15 = base_question(
-        "vegetacion_preferida",
-        "Vegetación preferida",
-        QuestionType::MultiChoice,
-        true,
-    );
-    q15.options = vec![
-        opt("arboles_altos", "Árboles (vegetación alta)"),
-        opt("arbustos_flores", "Arbustos ornamentales con flores"),
-        opt("arboles_frutales", "Árboles frutales"),
-        opt("enredaderas", "Enredaderas / trepadoras"),
-        opt("hortalizas", "Hortalizas"),
-        opt("aromaticas", "Aromáticas"),
-        opt("medicinales", "Medicinales"),
-        opt("acuaticas", "Acuáticas"),
-    ];
-
-    let q16 = base_question(
-        "comentarios_adicionales",
-        "Comentarios adicionales",
-        QuestionType::LongText,
-        false,
-    );
-
-    let mut q17 = base_question(
-        "archivos_enviados",
-        "Archivos enviados (provisional)",
-        QuestionType::File,
-        false,
-    );
-    q17.help_text = Some(
-        "Ítem provisional de referencia; la carga de fotografías/archivos se habilita en Fase 3."
-            .to_string(),
-    );
-
-    FormSchema {
-        sections: vec![
-            FormSection {
-                id: "sec_datos_generales".to_string(),
-                title: "Datos generales".to_string(),
-                description: None,
-                questions: vec![q1, q2],
-            },
-            FormSection {
-                id: "sec_grupo_capacidad".to_string(),
-                title: "Composición familiar y capacidad instalada".to_string(),
-                description: None,
-                questions: vec![q3, q4, q5, q6, q7],
-            },
-            FormSection {
-                id: "sec_horarios_uso".to_string(),
-                title: "Preferencias de horarios y permanencias".to_string(),
-                description: None,
-                questions: vec![q8, q9, q10],
-            },
-            FormSection {
-                id: "sec_equipamiento".to_string(),
-                title: "Actividades y equipamientos".to_string(),
-                description: None,
-                questions: vec![q11],
-            },
-            FormSection {
-                id: "sec_percepcion".to_string(),
-                title: "Percepción ciudadana".to_string(),
-                description: None,
-                questions: vec![q12, q13, q14, q15],
-            },
-            FormSection {
-                id: "sec_cierre".to_string(),
-                title: "Comentarios y archivos".to_string(),
-                description: None,
-                questions: vec![q16, q17],
-            },
-        ],
-    }
-}
-
 fn validate_form_title(title: &str) -> Result<String, AppError> {
     let trimmed = title.trim();
     if trimmed.chars().count() < 2 || trimmed.chars().count() > 160 {
@@ -1047,13 +771,7 @@ pub async fn create_form(
 ) -> Result<(StatusCode, Json<FormDetailResponse>), AppError> {
     ensure_project_access(&state.pool, &admin, project_id).await?;
 
-    let use_template = payload.template.as_deref() == Some("villa_candida");
-    let default_title = if use_template {
-        "Encuesta territorial (referencia Villa Cándida)"
-    } else {
-        "Nuevo formulario"
-    };
-    let title = validate_form_title(payload.title.as_deref().unwrap_or(default_title))?;
+    let title = validate_form_title(payload.title.as_deref().unwrap_or("Nuevo formulario"))?;
     let description = payload.description.trim().to_string();
     if description.chars().count() > 2000 {
         return Err(AppError::unprocessable(
@@ -1062,11 +780,7 @@ pub async fn create_form(
         ));
     }
 
-    let schema = if use_template {
-        villa_candida_template()
-    } else {
-        FormSchema::default()
-    };
+    let schema = FormSchema::default();
     let schema_json = serde_json::to_value(&schema).map_err(AppError::internal)?;
 
     let mut tx = state.pool.begin().await?;
@@ -1103,7 +817,7 @@ pub async fn create_form(
         "form.created",
         "form",
         Some(form_id),
-        json!({ "project_id": project_id, "template": payload.template, "version_id": version_id }),
+        json!({ "project_id": project_id, "version_id": version_id }),
     )
     .await?;
 

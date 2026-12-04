@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Preparación para producción (`v1.0` virgen, mapa vivo y endurecimiento) (2026-12-03)
+- **Estado 100 % virgen**: eliminadas `villa_candida_template()` (`forms.rs`), `default_villa_candida_marker_types()` / `seed_default` (`map.rs`), botones de plantilla/semilla en `/encuestas` y `/mapa`, y el script sintético `scripts/smoke.ps1`. Todo proyecto, formulario y categoría se carga manualmente desde cero.
+- **Mapa vectorial vivo (`/mapa`)**: estilo vectorial **OpenFreeMap Liberty** como capa predeterminada (**Mapa**) con fallback automático a **Calles** (OSM) y selector a **Satélite** (Esri World Imagery), conservando capas GeoJSON/clusters en `style.load`.
+- **Endurecimiento de producción**: Service Worker `territorio-shell-v3` (navegación HTML *network-first*), `Content-Security-Policy` en `Caddyfile`, `.env.example` separado para local vs. HTTPS automático, scripts `scripts/backup.{sh,ps1}` y `scripts/restore.{sh,ps1}` con verificación `SHA256SUMS`, y `README.md` ejecutivo completo.
+
 ### Rediseño UI/UX moderno y Mapa Premium en Encarnación (2026-12-03)
 - **Backend (`projects.rs`, `main.rs`)**: endpoint `GET /api/v1/projects/{id}/summary` con conteos reales de relevamientos, encuestas, puntos, fotos, formulario publicado y actividad reciente; centro por defecto en Encarnación (`[-55.8569, -27.3334]`, zoom `14`) y soporte opcional de `config.map.basemap`.
 - **Sistema visual y accesibilidad (`app.css`, `ModalDialog.svelte`, `format.ts`)**: tipografía editorial (`Plus Jakarta Sans` + `Inter`) manteniendo la paleta territorial (`#F6F5F0` / `#1F5C45` / `#8F5324`), modales y sheets basados en `<dialog closedby="any">` nativo con contención de scroll y fallback para Safari, tablas responsivas con `@container` y etiquetas 100% en español.

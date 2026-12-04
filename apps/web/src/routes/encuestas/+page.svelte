@@ -11,7 +11,6 @@
 		AlertCircle,
 		Lock,
 		Layers,
-		Sparkles,
 		ArrowRight
 	} from '@lucide/svelte';
 	import { api, ApiClientError } from '$lib/api';
@@ -140,22 +139,19 @@
 	}
 
 	// --- Admin Form Builder ---
-	async function createForm(template?: 'villa_candida') {
+	async function createForm() {
 		if (!session.activeProjectId) return;
 		busy = true;
 		errorMessage = '';
 		successMessage = '';
 		try {
-			const detail = await api.forms.create(
-				session.activeProjectId,
-				template ? { template } : { title: 'Nuevo formulario de encuesta' }
-			);
+			const detail = await api.forms.create(session.activeProjectId, {
+				title: 'Nuevo formulario de encuesta'
+			});
 			await loadAll(session.activeProjectId);
 			loadFormIntoEditor(detail);
 			activeTab = 'formularios';
-			successMessage = template
-				? 'Plantilla Villa Cándida cargada como borrador editable.'
-				: 'Formulario borrador creado.';
+			successMessage = 'Formulario borrador creado.';
 		} catch (err) {
 			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo crear el formulario.';
 		} finally {
@@ -487,11 +483,11 @@
 								<button
 									type="button"
 									disabled={busy}
-									onclick={() => createForm('villa_candida')}
+									onclick={() => createForm()}
 									class="touch-target inline-flex items-center gap-2 rounded-xl bg-brand px-4 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
 								>
-									<Sparkles class="h-4 w-4" aria-hidden="true" />
-									<span>Cargar plantilla Villa Cándida</span>
+									<Plus class="h-4 w-4" aria-hidden="true" />
+									<span>Crear formulario</span>
 								</button>
 								<button
 									type="button"
@@ -699,20 +695,11 @@
 				<button
 					type="button"
 					disabled={busy}
-					onclick={() => createForm('villa_candida')}
-					class="touch-target inline-flex items-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
-				>
-					<Sparkles class="h-4 w-4" aria-hidden="true" />
-					<span>Cargar plantilla Villa Cándida (17 ítems)</span>
-				</button>
-				<button
-					type="button"
-					disabled={busy}
 					onclick={() => createForm()}
-					class="touch-target inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-4 text-sm font-medium text-ink hover:bg-surface-subtle disabled:opacity-60"
+					class="touch-target inline-flex items-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
 				>
 					<Plus class="h-4 w-4" aria-hidden="true" />
-					<span>Nuevo formulario vacío</span>
+					<span>Nuevo formulario</span>
 				</button>
 			</section>
 
