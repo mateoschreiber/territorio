@@ -11,11 +11,15 @@
 		AlertCircle,
 		Lock,
 		Layers,
-		ArrowRight
+		ArrowRight,
+		Download,
+		MapPin
 	} from '@lucide/svelte';
 	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
-	import { formatDate } from '$lib/format';
+	import ExportModal from '$lib/components/ExportModal.svelte';
+	import StartSubmissionModal from '$lib/components/StartSubmissionModal.svelte';
+	import { formatDate, submissionDisplayName } from '$lib/format';
 	import {
 		deleteLocalDraft,
 		listLocalDrafts,
@@ -55,6 +59,8 @@
 	let showPreview = $state(false);
 	let confirmPublish = $state(false);
 	let confirmDiscardDraftId = $state<string | null>(null);
+	let exportOpen = $state(false);
+	let startModalOpen = $state(false);
 
 	let lastLoadedProjectId: string | null = null;
 
@@ -98,9 +104,8 @@
 	}
 
 	function startNewSubmission() {
-		if (!session.activeProjectId || !selectedFormIdForNew) return;
-		const id = crypto.randomUUID();
-		goto(`/encuestas/relevamiento?id=${encodeURIComponent(id)}&fv=${encodeURIComponent(selectedFormIdForNew)}&new=1`);
+		if (!session.activeProjectId) return;
+		startModalOpen = true;
 	}
 
 	async function retryDraftSync(draft: LocalSubmissionDraft) {
@@ -414,7 +419,17 @@
 			</div>
 
 			{#if session.isAdmin}
-				<div class="flex rounded-xl border border-border bg-surface p-1 shadow-(--shadow-xs)" role="tablist">
+				<div class="flex flex-wrap items-center gap-2">
+					<button
+						type="button"
+						onclick={() => (exportOpen = true)}
+						class="touch-target inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface px-3.5 text-sm font-semibold text-ink shadow-(--shadow-xs) transition hover:bg-surface-subtle"
+					>
+						<Download class="h-4 w-4 text-brand" aria-hidden="true" />
+						<span>Exportar</span>
+					</button>
+
+					<div class="flex rounded-xl border border-border bg-surface p-1 shadow-(--shadow-xs)" role="tablist">
 					<button
 						type="button"
 						role="tab"
@@ -437,6 +452,7 @@
 					>
 						Constructor
 					</button>
+				</div>
 				</div>
 			{/if}
 		</header>
@@ -477,7 +493,7 @@
 						<span class="rounded-xl border border-border bg-surface-subtle px-3.5 py-2 text-xs font-medium text-ink-muted">
 							Proyecto archivado (solo lectura)
 						</span>
-					{:else if !selectedFormIdForNew}
+					{:else if !selectedFormIdForNew && session.activeProject.config?.participation_mode === 'survey_only'}
 						{#if session.isAdmin}
 							<div class="flex flex-wrap gap-2">
 								<button
@@ -523,7 +539,7 @@
 								class="touch-target inline-flex items-center justify-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-hover"
 							>
 								<Plus class="h-4 w-4" aria-hidden="true" />
-								<span>Iniciar encuesta</span>
+								<span>Iniciar relevamiento</span>
 							</button>
 						</div>
 					{/if}
@@ -655,11 +671,7 @@
 									<div class="min-w-0">
 										<div class="flex flex-wrap items-center gap-2">
 											<span class="text-sm font-semibold text-ink">
-												{#if sub.form_title}
-													{sub.form_title} · v{sub.version_number}
-												{:else}
-													Relevamiento en mapa ({sub.feature_count} punto{sub.feature_count === 1 ? '' : 's'})
-												{/if}
+												{submissionDisplayName(sub.code, sub.label)}
 											</span>
 											<span
 												class="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium {submissionStatusBadge(
@@ -670,19 +682,35 @@
 											</span>
 										</div>
 										<p class="mt-1 text-xs text-ink-muted">
-											{sub.facilitator_name} ·
+											{#if sub.form_title}
+												{sub.form_title} · v{sub.version_number}
+											{:else}
+												Solo mapa ({sub.feature_count} punto{sub.feature_count === 1 ? '' : 's'})
+											{/if}
+											· {sub.facilitator_name} ·
 											{sub.participation_mode === 'voluntary' ? 'Con datos voluntarios' : 'Anónima'} ·
 											{sub.feature_count} {sub.feature_count === 1 ? 'punto' : 'puntos'} · {formatDate(sub.updated_at)}
 										</p>
 									</div>
 
-									<a
-										href="/encuestas/relevamiento?id={encodeURIComponent(sub.id)}"
-										class="touch-target inline-flex items-center justify-center gap-1.5 rounded-lg border border-border bg-canvas px-3.5 text-xs font-semibold text-ink hover:bg-surface-subtle"
-									>
-										<ClipboardList class="h-3.5 w-3.5" aria-hidden="true" />
-										<span>{sub.status === 'draft' ? 'Abrir borrador' : 'Ver detalle'}</span>
-									</a>
+									<div class="flex flex-wrap gap-2">
+										{#if session.activeProject.config?.participation_mode !== 'survey_only'}
+											<a
+												href="/mapa?submission={encodeURIComponent(sub.id)}"
+												class="touch-target inline-flex items-center justify-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-subtle"
+											>
+												<MapPin class="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+												<span>Mapa ({sub.feature_count})</span>
+											</a>
+										{/if}
+										<a
+											href="/encuestas/relevamiento?id={encodeURIComponent(sub.id)}"
+											class="touch-target inline-flex items-center justify-center gap-1.5 rounded-lg border border-border bg-canvas px-3.5 text-xs font-semibold text-ink hover:bg-surface-subtle"
+										>
+											<ClipboardList class="h-3.5 w-3.5" aria-hidden="true" />
+											<span>{sub.status === 'draft' ? 'Abrir borrador' : 'Ver detalle'}</span>
+										</a>
+									</div>
 								</div>
 							</article>
 						{/each}
@@ -1127,4 +1155,19 @@
 			{/if}
 		{/if}
 	</div>
+
+	{#if session.isAdmin}
+		<ExportModal
+			bind:open={exportOpen}
+			projectId={session.activeProject.id}
+			projectName={session.activeProject.name}
+		/>
+	{/if}
+
+	<StartSubmissionModal
+		bind:open={startModalOpen}
+		projectId={session.activeProject.id}
+		publishedFormVersionId={selectedFormIdForNew || null}
+		participationMode={session.activeProject.config?.participation_mode ?? 'both'}
+	/>
 {/if}

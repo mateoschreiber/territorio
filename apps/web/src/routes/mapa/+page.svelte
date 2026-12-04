@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
 	import {
@@ -9,6 +10,7 @@
 		Plus,
 		Minus,
 		Camera,
+		Image as ImageIcon,
 		Trash2,
 		X,
 		CheckCircle2,
@@ -17,11 +19,16 @@
 		SlidersHorizontal,
 		Search,
 		LocateFixed,
-		ArrowRight
+		ArrowRight,
+		Download,
+		ClipboardList
 	} from '@lucide/svelte';
 	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
 	import ModalDialog from '$lib/components/ModalDialog.svelte';
+	import ExportModal from '$lib/components/ExportModal.svelte';
+	import StartSubmissionModal from '$lib/components/StartSubmissionModal.svelte';
+	import { prepareImageForUpload } from '$lib/image-upload';
 	import {
 		BASEMAPS,
 		DEFAULT_MAP_CENTER,
@@ -29,6 +36,7 @@
 		captureMethodLabel,
 		formatDateTime,
 		submissionBadgeClass,
+		submissionDisplayName,
 		submissionStatusLabel,
 		type BasemapId
 	} from '$lib/format';
@@ -36,6 +44,8 @@
 		CaptureMethod,
 		GeoFeature,
 		MarkerTypeDto,
+		SubmissionDetailResponse,
+		SubmissionListItemDto,
 		SubmissionStatus
 	} from '$lib/types';
 
@@ -56,12 +66,21 @@
 	let desktopPanel = $state<'none' | 'detail' | 'capture'>('none');
 	let mobileSheet = $state<'none' | 'detail' | 'capture'>('none');
 	let categoriesModalOpen = $state(false);
+	let exportOpen = $state(false);
+	let startSubmissionModalOpen = $state(false);
+	let pickSubmissionModalOpen = $state(false);
+	let quickSubLabel = $state('');
+	let confirmFinalizeActive = $state(false);
 	let lightboxPhoto = $state<{ url: string; label: string } | null>(null);
 
 	let markerTypes = $state<MarkerTypeDto[]>([]);
+	let projectSubmissions = $state<SubmissionListItemDto[]>([]);
+	let activeSubmission = $state<SubmissionDetailResponse['submission'] | null>(null);
+	let activeSubmissionFeatureCount = $state(0);
 	let features = $state<GeoFeature[]>([]);
 	let truncated = $state(false);
 	let filterCategoryId = $state('');
+	let filterSubmissionId = $state('');
 	let filterStatus = $state<SubmissionStatus | ''>('');
 	let searchQuery = $state('');
 
@@ -76,6 +95,7 @@
 	let viewCenterLat = $state(DEFAULT_MAP_CENTER[1]);
 
 	// Capture / edit form state
+	let editingMode = $state<'create' | 'edit_draft' | 'admin_edit'>('create');
 	let captureFeatureId = $state('');
 	let captureSubmissionId = $state<string | null>(null);
 	let captureRevision = $state<number | null>(null);
@@ -87,13 +107,14 @@
 	let captureLon = $state(DEFAULT_MAP_CENTER[0]);
 	let captureLat = $state(DEFAULT_MAP_CENTER[1]);
 	let gpsLoading = $state(false);
-	let pendingPhotos = $state<File[]>([]);
+	let pendingPhotos = $state<Array<{ file: File; previewUrl: string }>>([]);
 	let activeFeaturePhotos = $state<GeoFeature['properties']['photos']>([]);
 	let confirmDeleteFeature = $state(false);
 	let confirmDeleteCatId = $state<string | null>(null);
 
 	// Admin edit on finalized feature
 	let adminFeatureReason = $state('');
+	let publishedFormVersionId = $state<string | null>(null);
 
 	// Category form (Admin)
 	let newCatLabel = $state('');
@@ -107,6 +128,12 @@
 
 	const activeCategories = $derived(markerTypes.filter((m) => m.active));
 
+	const draftSubmissionsForUser = $derived(
+		projectSubmissions.filter(
+			(s) => s.status === 'draft' && (session.isAdmin || s.facilitator_id === session.user?.id)
+		)
+	);
+
 	const visibleFeatures = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
 		if (!q) return features;
@@ -114,7 +141,15 @@
 			const cat = f.properties.category_snapshot?.label?.toLowerCase() ?? '';
 			const comment = f.properties.comment?.toLowerCase() ?? '';
 			const author = f.properties.facilitator_name?.toLowerCase() ?? '';
-			return cat.includes(q) || comment.includes(q) || author.includes(q);
+			const relCode = f.properties.submission_code?.toLowerCase() ?? '';
+			const relLabel = f.properties.submission_label?.toLowerCase() ?? '';
+			return (
+				cat.includes(q) ||
+				comment.includes(q) ||
+				author.includes(q) ||
+				relCode.includes(q) ||
+				relLabel.includes(q)
+			);
 		});
 	});
 
@@ -154,9 +189,23 @@
 
 	onDestroy(() => {
 		if (moveDebounce) clearTimeout(moveDebounce);
+		clearPendingPhotos();
 		mapInstance?.remove();
 		mapInstance = null;
 	});
+
+	function clearPendingPhotos() {
+		for (const item of pendingPhotos) {
+			URL.revokeObjectURL(item.previewUrl);
+		}
+		pendingPhotos = [];
+	}
+
+	function removePendingPhoto(idx: number) {
+		const item = pendingPhotos[idx];
+		if (item) URL.revokeObjectURL(item.previewUrl);
+		pendingPhotos = pendingPhotos.filter((_, i) => i !== idx);
+	}
 
 	$effect(() => {
 		const pid = session.activeProjectId;
@@ -166,6 +215,12 @@
 			desktopPanel = 'none';
 			mobileSheet = 'none';
 			placingPin = false;
+			filterSubmissionId = '';
+			filterCategoryId = '';
+			activeSubmission = null;
+			activeSubmissionFeatureCount = 0;
+			confirmFinalizeActive = false;
+			clearPendingPhotos();
 			loadProjectMapData(pid).then(() => {
 				const { center, zoom } = getProjectCenterAndZoom();
 				viewCenterLon = center[0];
@@ -184,6 +239,13 @@
 
 	$effect(() => {
 		if (!mapInstance || !mapReady) return;
+		if (mapInstance.getLayer('same-submission-ring')) {
+			mapInstance.setFilter('same-submission-ring', [
+				'all',
+				['!', ['has', 'point_count']],
+				['==', ['get', 'submissionId'], selectedFeature?.properties.submission_id ?? '']
+			]);
+		}
 		if (mapInstance.getLayer('selected-point-ring')) {
 			mapInstance.setFilter('selected-point-ring', [
 				'all',
@@ -272,6 +334,23 @@
 			},
 			paint: {
 				'text-color': '#FFFFFF'
+			}
+		});
+
+		map.addLayer({
+			id: 'same-submission-ring',
+			type: 'circle',
+			source: 'territorio-features',
+			filter: [
+				'all',
+				['!', ['has', 'point_count']],
+				['==', ['get', 'submissionId'], selectedFeature?.properties.submission_id ?? '']
+			],
+			paint: {
+				'circle-color': 'rgba(201, 100, 36, 0.14)',
+				'circle-radius': 15,
+				'circle-stroke-width': 1.5,
+				'circle-stroke-color': '#C96424'
 			}
 		});
 
@@ -408,6 +487,8 @@
 				geometry: f.geometry,
 				properties: {
 					id: f.id,
+					submissionId: f.properties.submission_id,
+					submissionCode: f.properties.submission_code,
 					markerColor: f.properties.category_snapshot?.color ?? '#1F5C45',
 					label: f.properties.category_snapshot?.label ?? ''
 				}
@@ -427,16 +508,58 @@
 		loading = true;
 		errorMessage = '';
 		try {
-			const mtRes = await api.markerTypes.list(projectId);
+			const [mtRes, subsRes, formsRes] = await Promise.all([
+				api.markerTypes.list(projectId),
+				api.submissions.list(projectId, '', 100, 0),
+				api.forms.list(projectId)
+			]);
 			markerTypes = mtRes.marker_types;
+			projectSubmissions = subsRes.submissions;
+			publishedFormVersionId =
+				formsRes.forms.find((f) => f.published_version !== null)?.published_version?.id ?? null;
+
 			if (!captureMarkerTypeId && activeCategories.length > 0) {
 				captureMarkerTypeId = activeCategories[0].id;
 			}
+
+			const targetSubId = linkedSubmissionId || session.activeSubmissionId || '';
+			if (linkedSubmissionId) {
+				filterSubmissionId = linkedSubmissionId;
+			}
+			if (targetSubId) {
+				await loadActiveSubmissionContext(projectId, targetSubId);
+			} else {
+				activeSubmission = null;
+				activeSubmissionFeatureCount = 0;
+			}
+
 			await refreshFeatures();
 		} catch (err) {
 			errorMessage = err instanceof ApiClientError ? err.message : 'Error cargando mapa.';
 		} finally {
 			loading = false;
+		}
+	}
+
+	async function loadActiveSubmissionContext(projectId: string, subId: string) {
+		try {
+			const detail = await api.submissions.get(projectId, subId);
+			activeSubmissionFeatureCount = detail.feature_count;
+			if (detail.submission.status === 'draft') {
+				activeSubmission = detail.submission;
+				session.setActiveSubmission(detail.submission.id);
+			} else {
+				activeSubmission = null;
+				if (session.activeSubmissionId === subId) {
+					session.setActiveSubmission(null);
+				}
+			}
+		} catch {
+			activeSubmission = null;
+			activeSubmissionFeatureCount = 0;
+			if (session.activeSubmissionId === subId) {
+				session.setActiveSubmission(null);
+			}
 		}
 	}
 
@@ -452,7 +575,7 @@
 			const res = await api.features.list(pid, {
 				bbox,
 				category: filterCategoryId || undefined,
-				submission_id: linkedSubmissionId || undefined,
+				submission_id: filterSubmissionId || undefined,
 				status: filterStatus || undefined,
 				limit: 500
 			});
@@ -476,20 +599,22 @@
 		}
 	}
 
-	function startNewCapture() {
+	function beginPinPlacementForSubmission(subId: string) {
 		errorMessage = '';
 		successMessage = '';
 		selectedFeature = null;
 		viewMode = 'map';
+		editingMode = 'create';
 		captureFeatureId = crypto.randomUUID();
-		captureSubmissionId = linkedSubmissionId || null;
+		captureSubmissionId = subId;
 		captureRevision = null;
 		captureMarkerTypeId = activeCategories[0]?.id ?? '';
 		captureComment = '';
 		captureMethod = 'manual';
 		captureAccuracy = null;
 		captureOriginalFix = null;
-		pendingPhotos = [];
+		adminFeatureReason = '';
+		clearPendingPhotos();
 		activeFeaturePhotos = [];
 		if (mapInstance) {
 			const c = mapInstance.getCenter();
@@ -499,6 +624,88 @@
 		desktopPanel = 'none';
 		mobileSheet = 'none';
 		placingPin = true;
+	}
+
+	function startNewCapture() {
+		if (activeSubmission && activeSubmission.status === 'draft') {
+			beginPinPlacementForSubmission(activeSubmission.id);
+			return;
+		}
+		quickSubLabel = '';
+		pickSubmissionModalOpen = true;
+	}
+
+	async function createAndStartCapture(event: SubmitEvent) {
+		event.preventDefault();
+		const pid = session.activeProjectId;
+		if (!pid || busy) return;
+		busy = true;
+		errorMessage = '';
+		try {
+			const detail = await api.submissions.create(pid, {
+				label: quickSubLabel.trim() || undefined,
+				form_version_id: publishedFormVersionId ?? undefined
+			});
+			activeSubmission = detail.submission;
+			activeSubmissionFeatureCount = detail.feature_count;
+			session.setActiveSubmission(detail.submission.id);
+			const subsRes = await api.submissions.list(pid, '', 100, 0);
+			projectSubmissions = subsRes.submissions;
+			pickSubmissionModalOpen = false;
+			quickSubLabel = '';
+			beginPinPlacementForSubmission(detail.submission.id);
+		} catch (err) {
+			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo iniciar el relevamiento.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function selectExistingDraftAndCapture(sub: SubmissionListItemDto) {
+		const pid = session.activeProjectId;
+		if (!pid) return;
+		pickSubmissionModalOpen = false;
+		filterSubmissionId = sub.id;
+		await loadActiveSubmissionContext(pid, sub.id);
+		await refreshFeatures();
+		beginPinPlacementForSubmission(sub.id);
+	}
+
+	async function clearActiveSubmission() {
+		activeSubmission = null;
+		activeSubmissionFeatureCount = 0;
+		confirmFinalizeActive = false;
+		filterSubmissionId = '';
+		session.setActiveSubmission(null);
+		if (linkedSubmissionId) {
+			await goto('/mapa', { replaceState: true, noScroll: true });
+		}
+		await refreshFeatures();
+	}
+
+	async function finalizeActiveSubmission() {
+		const pid = session.activeProjectId;
+		if (!pid || !activeSubmission) return;
+		busy = true;
+		errorMessage = '';
+		try {
+			const latest = await api.submissions.get(pid, activeSubmission.id);
+			await api.submissions.finalize(pid, latest.submission.id, latest.submission.revision);
+			const code = submissionDisplayName(latest.submission.code, latest.submission.label);
+			successMessage = `${code} finalizado correctamente.`;
+			confirmFinalizeActive = false;
+			activeSubmission = null;
+			activeSubmissionFeatureCount = 0;
+			session.setActiveSubmission(null);
+			const subsRes = await api.submissions.list(pid, '', 100, 0);
+			projectSubmissions = subsRes.submissions;
+			await refreshFeatures();
+			closeInspector();
+		} catch (err) {
+			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo finalizar el relevamiento.';
+		} finally {
+			busy = false;
+		}
 	}
 
 	function confirmPinPlacement() {
@@ -520,6 +727,7 @@
 	function openFeatureDetail(f: GeoFeature) {
 		selectedFeature = f;
 		placingPin = false;
+		editingMode = f.properties.submission_status === 'draft' ? 'edit_draft' : 'admin_edit';
 		captureFeatureId = f.id;
 		captureSubmissionId = f.properties.submission_id;
 		captureRevision = f.properties.revision;
@@ -531,7 +739,7 @@
 		captureLon = f.geometry.coordinates[0];
 		captureLat = f.geometry.coordinates[1];
 		activeFeaturePhotos = [...f.properties.photos];
-		pendingPhotos = [];
+		clearPendingPhotos();
 		confirmDeleteFeature = false;
 		adminFeatureReason = '';
 		viewMode = 'map';
@@ -543,6 +751,13 @@
 			center: f.geometry.coordinates,
 			zoom: Math.max(mapInstance.getZoom(), 16)
 		});
+	}
+
+	function startEditingSelectedFeature(mode: 'edit_draft' | 'admin_edit') {
+		editingMode = mode;
+		adminFeatureReason = '';
+		desktopPanel = 'capture';
+		if (window.innerWidth < 1024) mobileSheet = 'capture';
 	}
 
 	function closeInspector() {
@@ -590,12 +805,18 @@
 		);
 	}
 
-	function handlePhotoSelect(event: Event) {
+	async function handlePhotoSelect(event: Event) {
 		const input = event.currentTarget as HTMLInputElement;
-		const files = input.files ? Array.from(input.files) : [];
-		if (files.length === 0) return;
-		pendingPhotos = [...pendingPhotos, ...files];
+		const rawFiles = input.files ? Array.from(input.files) : [];
 		input.value = '';
+		if (rawFiles.length === 0) return;
+
+		const prepared = await Promise.all(rawFiles.map((f) => prepareImageForUpload(f)));
+		const added = prepared.map((file) => ({
+			file,
+			previewUrl: URL.createObjectURL(file)
+		}));
+		pendingPhotos = [...pendingPhotos, ...added];
 	}
 
 	async function saveCapturedFeature(event: SubmitEvent) {
@@ -605,50 +826,71 @@
 		busy = true;
 		errorMessage = '';
 		successMessage = '';
+		let savedFeature: GeoFeature | null = null;
 		try {
-			const saved = await api.features.upsert(pid, captureFeatureId, {
-				submission_id: captureSubmissionId,
-				marker_type_id: captureMarkerTypeId,
-				lon: captureLon,
-				lat: captureLat,
-				capture_method: captureMethod,
-				accuracy_m: captureMethod === 'manual' ? null : captureAccuracy,
-				original_fix: captureMethod === 'gps_adjusted' ? captureOriginalFix : null,
-				comment: captureComment,
-				expected_revision: captureRevision ?? undefined
-			});
-			captureSubmissionId = saved.properties.submission_id;
-			captureRevision = saved.properties.revision;
-
-			for (const file of pendingPhotos) {
-				const uploaded = await api.files.uploadFeaturePhoto(pid, saved.id, file);
-				activeFeaturePhotos = [...activeFeaturePhotos, uploaded];
+			if (editingMode === 'admin_edit') {
+				savedFeature = await api.features.adminEdit(pid, captureFeatureId, {
+					marker_type_id: captureMarkerTypeId,
+					lon: captureLon,
+					lat: captureLat,
+					comment: captureComment,
+					reason: adminFeatureReason.trim(),
+					expected_revision: captureRevision ?? undefined
+				});
+			} else {
+				savedFeature = await api.features.upsert(pid, captureFeatureId, {
+					submission_id: captureSubmissionId,
+					marker_type_id: captureMarkerTypeId,
+					lon: captureLon,
+					lat: captureLat,
+					capture_method: captureMethod,
+					accuracy_m: captureMethod === 'manual' ? null : captureAccuracy,
+					original_fix: captureMethod === 'gps_adjusted' ? captureOriginalFix : null,
+					comment: captureComment,
+					expected_revision: captureRevision ?? undefined
+				});
 			}
-			pendingPhotos = [];
-			successMessage = 'Punto guardado correctamente.';
-			await refreshFeatures();
-			const updated = features.find((f) => f.id === saved.id) ?? saved;
-			openFeatureDetail(updated);
+
+			captureSubmissionId = savedFeature.properties.submission_id;
+			captureRevision = savedFeature.properties.revision;
+
+			const remaining: Array<{ file: File; previewUrl: string }> = [];
+			let photoErr = '';
+			for (const item of pendingPhotos) {
+				try {
+					const uploaded = await api.files.uploadFeaturePhoto(pid, savedFeature.id, item.file);
+					activeFeaturePhotos = [...activeFeaturePhotos, uploaded];
+					URL.revokeObjectURL(item.previewUrl);
+				} catch (err) {
+					remaining.push(item);
+					if (!photoErr) {
+						photoErr = err instanceof ApiClientError ? err.message : 'No se pudo subir una fotografía.';
+					}
+				}
+			}
+			pendingPhotos = remaining;
+
+			const [subsRes] = await Promise.all([
+				api.submissions.list(pid, '', 100, 0),
+				refreshFeatures()
+			]);
+			projectSubmissions = subsRes.submissions;
+			if (activeSubmission?.id === savedFeature.properties.submission_id) {
+				await loadActiveSubmissionContext(pid, savedFeature.properties.submission_id);
+			}
+
+			if (photoErr) {
+				errorMessage = `Punto guardado, pero falló una foto: ${photoErr}`;
+			} else {
+				successMessage =
+					editingMode === 'admin_edit'
+						? 'Corrección registrada en auditoría.'
+						: 'Punto guardado correctamente.';
+				const updated = features.find((f) => f.id === savedFeature?.id) ?? savedFeature;
+				openFeatureDetail(updated);
+			}
 		} catch (err) {
 			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo guardar el punto.';
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function finalizeMapSubmission() {
-		const pid = session.activeProjectId;
-		if (!pid || !selectedFeature) return;
-		busy = true;
-		errorMessage = '';
-		try {
-			const sub = await api.submissions.get(pid, selectedFeature.properties.submission_id);
-			await api.submissions.finalize(pid, sub.submission.id, sub.submission.revision);
-			successMessage = 'Relevamiento finalizado.';
-			await refreshFeatures();
-			closeInspector();
-		} catch (err) {
-			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo finalizar.';
 		} finally {
 			busy = false;
 		}
@@ -683,30 +925,6 @@
 			await refreshFeatures();
 		} catch (err) {
 			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo borrar la foto.';
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function handleAdminEditFeature(event: SubmitEvent) {
-		event.preventDefault();
-		const pid = session.activeProjectId;
-		if (!pid || !selectedFeature) return;
-		busy = true;
-		errorMessage = '';
-		try {
-			const updated = await api.features.adminEdit(pid, selectedFeature.id, {
-				marker_type_id: captureMarkerTypeId,
-				comment: captureComment,
-				reason: adminFeatureReason,
-				expected_revision: selectedFeature.properties.revision
-			});
-			adminFeatureReason = '';
-			successMessage = 'Corrección registrada en auditoría.';
-			await refreshFeatures();
-			openFeatureDetail(updated);
-		} catch (err) {
-			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo corregir el punto.';
 		} finally {
 			busy = false;
 		}
@@ -822,8 +1040,10 @@
 									<p class="mt-2 line-clamp-2 text-xs leading-relaxed text-ink-muted">
 										{feat.properties.comment || 'Sin descripción registrada.'}
 									</p>
-									<div class="mt-3 flex items-center justify-between text-[11px] text-ink-subtle">
-										<span>{captureMethodLabel(feat.properties.capture_method)}</span>
+									<div class="mt-2.5 flex items-center justify-between text-[11px] text-ink-subtle">
+										<span class="font-semibold text-brand">
+											{submissionDisplayName(feat.properties.submission_code, feat.properties.submission_label)}
+										</span>
 										<span class="tabular-nums">
 											{feat.properties.photos.length}
 											{feat.properties.photos.length === 1 ? 'foto' : 'fotos'} ·
@@ -893,6 +1113,14 @@
 					{#if session.isAdmin}
 						<button
 							type="button"
+							onclick={() => (exportOpen = true)}
+							class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-border bg-surface/92 px-3 text-xs font-semibold text-ink shadow-(--shadow-sm) backdrop-blur-md transition hover:bg-surface"
+						>
+							<Download class="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+							<span class="hidden sm:inline">Exportar</span>
+						</button>
+						<button
+							type="button"
 							onclick={() => (categoriesModalOpen = true)}
 							class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-border bg-surface/92 px-3 text-xs font-semibold text-ink shadow-(--shadow-sm) backdrop-blur-md transition hover:bg-surface"
 						>
@@ -954,6 +1182,19 @@
 					</button>
 				{/each}
 
+				<label for="submission-filter" class="visually-hidden">Filtrar por relevamiento</label>
+				<select
+					id="submission-filter"
+					bind:value={filterSubmissionId}
+					onchange={() => refreshFeatures()}
+					class="h-8 max-w-[200px] shrink-0 rounded-full border border-border bg-surface/90 px-3 text-xs font-medium text-ink shadow-(--shadow-xs) backdrop-blur-md"
+				>
+					<option value="">Todos los relevamientos</option>
+					{#each projectSubmissions as sub (sub.id)}
+						<option value={sub.id}>{submissionDisplayName(sub.code, sub.label)}</option>
+					{/each}
+				</select>
+
 				<label for="status-filter" class="visually-hidden">Filtrar por estado</label>
 				<select
 					id="status-filter"
@@ -967,6 +1208,68 @@
 					<option value="draft">Borradores</option>
 				</select>
 			</div>
+
+			<!-- Active Relevamiento Context Banner -->
+			{#if activeSubmission}
+				<div class="pointer-events-auto flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-brand-border bg-surface/95 px-3.5 py-2.5 text-xs shadow-(--shadow-sm) backdrop-blur-md">
+					<div class="flex min-w-0 items-center gap-2">
+						<span class="inline-flex shrink-0 rounded-full bg-brand px-2.5 py-0.5 text-[11px] font-bold text-white">
+							Activo
+						</span>
+						<div class="min-w-0">
+							<p class="truncate font-semibold text-ink">
+								{submissionDisplayName(activeSubmission.code, activeSubmission.label)}
+							</p>
+							<p class="text-[11px] text-ink-muted">
+								{activeSubmissionFeatureCount} {activeSubmissionFeatureCount === 1 ? 'punto vinculado' : 'puntos vinculados'} · Los nuevos puntos se guardan aquí
+							</p>
+						</div>
+					</div>
+					<div class="flex flex-wrap items-center gap-1.5">
+						{#if session.activeProject.config?.participation_mode !== 'map_only'}
+							<a
+								href={`/encuestas/relevamiento?id=${encodeURIComponent(activeSubmission.id)}`}
+								class="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 font-semibold text-ink hover:bg-surface-subtle"
+							>
+								<ClipboardList class="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+								<span>Encuesta</span>
+							</a>
+						{/if}
+						{#if confirmFinalizeActive}
+							<button
+								type="button"
+								disabled={busy}
+								onclick={finalizeActiveSubmission}
+								class="inline-flex h-8 items-center rounded-lg bg-brand px-2.5 font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
+							>
+								Confirmar cierre
+							</button>
+							<button
+								type="button"
+								onclick={() => (confirmFinalizeActive = false)}
+								class="inline-flex h-8 items-center rounded-lg border border-border bg-canvas px-2 text-ink"
+							>
+								Cancelar
+							</button>
+						{:else}
+							<button
+								type="button"
+								onclick={() => (confirmFinalizeActive = true)}
+								class="inline-flex h-8 items-center rounded-lg bg-brand-soft px-2.5 font-semibold text-brand hover:bg-brand-soft/80"
+							>
+								Finalizar relevamiento
+							</button>
+						{/if}
+						<button
+							type="button"
+							onclick={clearActiveSubmission}
+							class="inline-flex h-8 items-center rounded-lg border border-border bg-canvas px-2.5 text-ink-muted hover:text-ink"
+						>
+							Salir
+						</button>
+					</div>
+				</div>
+			{/if}
 
 			<!-- Inline Feedback Toasts -->
 			{#if errorMessage}
@@ -1144,7 +1447,13 @@
 			>
 				{#if desktopPanel === 'capture'}
 					<div class="flex items-center justify-between border-b border-border px-4 py-3.5">
-						<h2 class="font-display text-base font-bold text-ink">Registrar punto</h2>
+						<h2 class="font-display text-base font-bold text-ink">
+							{editingMode === 'create'
+								? 'Registrar punto'
+								: editingMode === 'admin_edit'
+									? 'Corregir punto (Admin)'
+									: 'Editar punto'}
+						</h2>
 						<button
 							type="button"
 							onclick={() => (desktopPanel = 'none')}
@@ -1199,7 +1508,11 @@
 		open={mobileSheet !== 'none'}
 		variant="sheet"
 		title={mobileSheet === 'capture'
-			? 'Registrar punto'
+			? editingMode === 'create'
+				? 'Registrar punto'
+				: editingMode === 'admin_edit'
+					? 'Corregir punto (Admin)'
+					: 'Editar punto'
 			: (selectedFeature?.properties.category_snapshot?.label ?? 'Detalle del punto')}
 		onclose={() => {
 			mobileSheet = 'none';
@@ -1337,6 +1650,74 @@
 			/>
 		{/if}
 	</ModalDialog>
+
+	<!-- Pick or Start Relevamiento Modal when adding point without active draft -->
+	<ModalDialog
+		bind:open={pickSubmissionModalOpen}
+		title="¿A qué relevamiento pertenece este punto?"
+		subtitle="Inicia un nuevo relevamiento o elige uno en curso para agrupar tus puntos."
+		size="sm"
+	>
+		<div class="space-y-4">
+			<form onsubmit={createAndStartCapture} class="space-y-3 rounded-xl border border-border bg-canvas p-3.5">
+				<label for="quick-sub-label" class="block text-xs font-semibold text-ink">
+					Nuevo relevamiento (nombre opcional)
+				</label>
+				<input
+					id="quick-sub-label"
+					type="text"
+					maxlength="120"
+					bind:value={quickSubLabel}
+					placeholder="Ej. Relevamiento A"
+					class="touch-target w-full rounded-xl border border-border bg-surface px-3 text-sm text-ink"
+				/>
+				<button
+					type="submit"
+					disabled={busy}
+					class="touch-target w-full rounded-xl bg-brand px-4 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
+				>
+					{busy ? 'Creando…' : 'Iniciar relevamiento y ubicar punto'}
+				</button>
+			</form>
+
+			{#if draftSubmissionsForUser.length > 0}
+				<div class="space-y-2">
+					<p class="text-xs font-semibold text-ink-muted">O continuar un relevamiento en curso:</p>
+					<div class="max-h-48 space-y-1.5 overflow-y-auto">
+						{#each draftSubmissionsForUser as sub (sub.id)}
+							<button
+								type="button"
+								onclick={() => selectExistingDraftAndCapture(sub)}
+								class="touch-target flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-left text-xs hover:border-brand-border hover:bg-canvas"
+							>
+								<span class="truncate font-semibold text-ink">
+									{submissionDisplayName(sub.code, sub.label)}
+								</span>
+								<span class="shrink-0 text-ink-subtle">
+									{sub.feature_count} {sub.feature_count === 1 ? 'punto' : 'puntos'}
+								</span>
+							</button>
+						{/each}
+					</div>
+				</div>
+			{/if}
+		</div>
+	</ModalDialog>
+
+	{#if session.isAdmin}
+		<ExportModal
+			bind:open={exportOpen}
+			projectId={session.activeProject.id}
+			projectName={session.activeProject.name}
+		/>
+	{/if}
+
+	<StartSubmissionModal
+		bind:open={startSubmissionModalOpen}
+		projectId={session.activeProject.id}
+		publishedFormVersionId={publishedFormVersionId}
+		participationMode={session.activeProject.config?.participation_mode ?? 'both'}
+	/>
 {/if}
 
 {#snippet captureFormContent()}
@@ -1400,31 +1781,99 @@
 		</div>
 
 		<div>
-			<label for="capture-photos" class="mb-1.5 block text-xs font-semibold text-ink">
+			<span class="mb-1.5 block text-xs font-semibold text-ink">
 				Fotografías de respaldo
-			</label>
-			<label
-				for="capture-photos"
-				class="touch-target flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-border-strong bg-canvas px-3 py-2.5 text-xs font-semibold text-ink transition hover:border-brand hover:bg-brand-soft/40"
-			>
-				<Camera class="h-4 w-4 text-brand" aria-hidden="true" />
-				<span>Adjuntar fotografías</span>
-			</label>
+			</span>
+			<div class="grid grid-cols-2 gap-2">
+				<label
+					for="capture-photo-camera"
+					class="touch-target flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-dashed border-brand bg-brand-soft/40 px-2.5 py-2 text-xs font-semibold text-brand transition hover:bg-brand-soft/70"
+				>
+					<Camera class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span>Tomar foto</span>
+				</label>
+				<label
+					for="capture-photo-gallery"
+					class="touch-target flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border-strong bg-canvas px-2.5 py-2 text-xs font-semibold text-ink transition hover:border-brand hover:bg-surface-subtle"
+				>
+					<ImageIcon class="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+					<span>Elegir de galería</span>
+				</label>
+			</div>
 			<input
-				id="capture-photos"
+				id="capture-photo-camera"
 				type="file"
-				accept="image/jpeg,image/png,image/webp"
+				accept="image/*"
 				capture="environment"
+				onchange={handlePhotoSelect}
+				class="visually-hidden"
+			/>
+			<input
+				id="capture-photo-gallery"
+				type="file"
+				accept="image/*"
 				multiple
 				onchange={handlePhotoSelect}
 				class="visually-hidden"
 			/>
+
+			{#if activeFeaturePhotos.length > 0 && editingMode !== 'create'}
+				<div class="mt-2.5 grid grid-cols-3 gap-2">
+					{#each activeFeaturePhotos as photo, idx (photo.id)}
+						<div class="relative overflow-hidden rounded-lg border border-border bg-canvas">
+							<img src={photo.thumb_url} alt="Foto guardada {idx + 1}" class="h-16 w-full object-cover" />
+							<button
+								type="button"
+								onclick={() => handleDeletePhoto(photo.id)}
+								aria-label="Eliminar foto guardada {idx + 1}"
+								class="absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded bg-ink/80 text-white hover:bg-danger"
+							>
+								<Trash2 class="h-3 w-3" aria-hidden="true" />
+							</button>
+						</div>
+					{/each}
+				</div>
+			{/if}
+
 			{#if pendingPhotos.length > 0}
-				<p class="mt-1.5 text-xs font-medium text-brand">
-					{pendingPhotos.length} {pendingPhotos.length === 1 ? 'foto lista' : 'fotos listas'} para subir al guardar
+				<p class="mt-2 text-xs font-medium text-brand">
+					{pendingPhotos.length} {pendingPhotos.length === 1 ? 'foto lista' : 'fotos listas'} para subir al guardar:
 				</p>
+				<div class="mt-1.5 grid grid-cols-3 gap-2">
+					{#each pendingPhotos as item, idx (item.previewUrl)}
+						<div class="relative overflow-hidden rounded-lg border border-brand-border bg-canvas">
+							<img src={item.previewUrl} alt="Vista previa {idx + 1}" class="h-16 w-full object-cover" />
+							<button
+								type="button"
+								onclick={() => removePendingPhoto(idx)}
+								aria-label="Quitar foto pendiente {idx + 1}"
+								class="absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded bg-ink/80 text-white hover:bg-danger"
+							>
+								<X class="h-3 w-3" aria-hidden="true" />
+							</button>
+						</div>
+					{/each}
+				</div>
 			{/if}
 		</div>
+
+		{#if editingMode === 'admin_edit'}
+			<div>
+				<label for="capture-admin-reason" class="mb-1.5 block text-xs font-semibold text-ink">
+					Motivo de corrección (auditoría, mín. 5 caracteres)
+				</label>
+				<input
+					id="capture-admin-reason"
+					type="text"
+					bind:value={adminFeatureReason}
+					required
+					minlength="5"
+					maxlength="500"
+					placeholder="Ej. Ajuste de ubicación y categoría tras revisión"
+					class="touch-target w-full rounded-xl border border-border bg-canvas px-3 text-sm text-ink focus:border-brand focus:bg-surface"
+				/>
+			</div>
+		{/if}
 
 		<div class="flex gap-2 pt-1">
 			<button
@@ -1432,7 +1881,7 @@
 				disabled={busy || activeCategories.length === 0}
 				class="touch-target flex-1 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-hover disabled:opacity-60"
 			>
-				{busy ? 'Guardando…' : 'Guardar punto'}
+				{busy ? 'Guardando…' : editingMode === 'admin_edit' ? 'Guardar corrección' : 'Guardar punto'}
 			</button>
 			<button
 				type="button"
@@ -1452,6 +1901,29 @@
 {#snippet detailContent()}
 	{#if selectedFeature}
 		<div class="space-y-4">
+			<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-border bg-brand-soft/50 px-3 py-2 text-xs">
+				<button
+					type="button"
+					onclick={() => {
+						if (!selectedFeature) return;
+						filterSubmissionId = selectedFeature.properties.submission_id;
+						refreshFeatures();
+					}}
+					class="truncate font-semibold text-brand hover:underline"
+					title="Filtrar mapa por este relevamiento"
+				>
+					{submissionDisplayName(
+						selectedFeature.properties.submission_code,
+						selectedFeature.properties.submission_label
+					)}
+				</button>
+				<span class="text-[11px] font-medium text-ink-muted">
+					{selectedFeature.properties.submission_status === 'draft'
+						? 'En curso'
+						: submissionStatusLabel(selectedFeature.properties.submission_status)}
+				</span>
+			</div>
+
 			<p class="text-sm leading-relaxed text-ink">
 				{selectedFeature.properties.comment || 'Sin comentario registrado.'}
 			</p>
@@ -1498,7 +1970,7 @@
 									class="h-28 w-full object-cover transition group-hover:scale-105"
 								/>
 							</button>
-							{#if selectedFeature.properties.submission_status === 'draft'}
+							{#if selectedFeature.properties.submission_status === 'draft' || session.isAdmin}
 								<button
 									type="button"
 									onclick={() => handleDeletePhoto(photo.id)}
@@ -1515,27 +1987,14 @@
 
 			{#if selectedFeature.properties.submission_status === 'draft'}
 				<div class="space-y-2 border-t border-border pt-3">
-					<div class="flex gap-2">
-						<button
-							type="button"
-							onclick={() => {
-								desktopPanel = 'capture';
-								if (window.innerWidth < 1024) mobileSheet = 'capture';
-							}}
-							class="touch-target inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-subtle"
-						>
-							<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
-							<span>Editar punto</span>
-						</button>
-						<button
-							type="button"
-							disabled={busy}
-							onclick={finalizeMapSubmission}
-							class="touch-target flex-1 rounded-xl bg-brand px-3 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
-						>
-							Finalizar
-						</button>
-					</div>
+					<button
+						type="button"
+						onclick={() => startEditingSelectedFeature('edit_draft')}
+						class="touch-target inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-brand px-4 text-xs font-semibold text-white hover:bg-brand-hover"
+					>
+						<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>Editar punto</span>
+					</button>
 
 					{#if confirmDeleteFeature}
 						<div class="flex items-center justify-between gap-2 rounded-xl border border-danger-border bg-danger-soft px-3 py-2 text-xs">
@@ -1568,62 +2027,23 @@
 					{/if}
 				</div>
 			{:else if session.isAdmin}
-				<form onsubmit={handleAdminEditFeature} class="space-y-3 border-t border-border pt-3">
-					<p class="text-xs font-semibold text-ink">Corrección administrativa</p>
-					<div>
-						<label for="admin-edit-cat" class="mb-1 block text-[11px] font-medium text-ink-muted">
-							Categoría
-						</label>
-						<select
-							id="admin-edit-cat"
-							bind:value={captureMarkerTypeId}
-							class="h-10 w-full rounded-xl border border-border bg-canvas px-3 text-xs text-ink"
-						>
-							{#each markerTypes as mt (mt.id)}
-								<option value={mt.id}>{mt.label}</option>
-							{/each}
-						</select>
-					</div>
-					<div>
-						<label for="admin-edit-comment" class="mb-1 block text-[11px] font-medium text-ink-muted">
-							Comentario
-						</label>
-						<textarea
-							id="admin-edit-comment"
-							rows="2"
-							bind:value={captureComment}
-							class="w-full rounded-xl border border-border bg-canvas p-2.5 text-xs text-ink"
-						></textarea>
-					</div>
-					<div>
-						<label for="admin-edit-reason" class="mb-1 block text-[11px] font-medium text-ink-muted">
-							Motivo de corrección (auditoría)
-						</label>
-						<input
-							id="admin-edit-reason"
-							type="text"
-							bind:value={adminFeatureReason}
-							required
-							minlength="3"
-							placeholder="Ej. Reclasificación tras revisión"
-							class="h-10 w-full rounded-xl border border-border bg-canvas px-3 text-xs text-ink"
-						/>
-					</div>
+				<div class="space-y-2 border-t border-border pt-3">
 					<button
-						type="submit"
-						disabled={busy}
-						class="touch-target w-full rounded-xl bg-ink px-4 text-xs font-semibold text-white hover:bg-ink/90 disabled:opacity-60"
+						type="button"
+						onclick={() => startEditingSelectedFeature('admin_edit')}
+						class="touch-target inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-ink px-4 text-xs font-semibold text-white hover:bg-ink/90"
 					>
-						Guardar corrección
+						<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>Editar punto (Admin)</span>
 					</button>
-				</form>
+				</div>
 			{/if}
 
 			<a
 				href={`/encuestas/relevamiento?id=${encodeURIComponent(selectedFeature.properties.submission_id)}`}
 				class="touch-target flex items-center justify-center gap-1.5 rounded-xl border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-subtle"
 			>
-				<span>Ver relevamiento vinculado</span>
+				<span>Abrir relevamiento completo</span>
 				<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 			</a>
 		</div>

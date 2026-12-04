@@ -751,6 +751,10 @@ pub struct PublishedFormSummary {
 #[derive(Serialize, FromRow)]
 pub struct RecentSubmissionSummary {
     pub id: Uuid,
+    pub seq_number: i32,
+    #[sqlx(skip)]
+    pub code: String,
+    pub label: String,
     pub status: String,
     pub participation_mode: String,
     pub form_title: Option<String>,
@@ -847,10 +851,12 @@ pub async fn project_summary(
     .fetch_optional(&state.pool)
     .await?;
 
-    let recent_submissions = sqlx::query_as::<_, RecentSubmissionSummary>(
+    let mut recent_submissions = sqlx::query_as::<_, RecentSubmissionSummary>(
         r#"
         SELECT
             s.id,
+            s.seq_number,
+            s.label,
             s.status,
             s.participation_mode,
             f.title AS form_title,
@@ -874,6 +880,10 @@ pub async fn project_summary(
     .bind(user.id)
     .fetch_all(&state.pool)
     .await?;
+
+    for item in &mut recent_submissions {
+        item.code = crate::modules::submissions::format_submission_code(item.seq_number);
+    }
 
     Ok(Json(ProjectSummaryResponse {
         project_id,

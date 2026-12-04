@@ -107,3 +107,27 @@
 
 ### Siguiente fase (requiere aprobación explícita)
 **Fase 4 — Gestión y resiliencia**: clonación completa de configuración (formularios + categorías con IDs remapeados), cola offline de fotos pendientes en Dexie, panel de auditoría y filtros avanzados.
+
+---
+
+## Registro de mejoras de campo — Fotos, Relevamientos unificados y Exportaciones (2026-12-04)
+
+### Archivos añadidos o actualizados
+- Migración: `migrations/0004_submission_identity.sql` (`seq_number` correlativo por proyecto + `label` en `submissions`).
+- Backend (`backend/`): `Cargo.toml`, `Cargo.lock`, `Dockerfile` (`gdal-bin`), `src/main.rs` (`DefaultBodyLimit::max(16 MiB)`, `export_semaphore`, nuevas rutas de relevamientos y exportaciones), `src/modules/{mod,exports,files,map,projects,submissions}.rs`.
+- Frontend (`apps/web/`): `src/lib/{types,format,api,session.svelte,drafts,image-upload}.ts`, `src/lib/components/{ExportModal,StartSubmissionModal}.svelte`, `src/routes/{+page,encuestas/+page,encuestas/relevamiento/+page,mapa/+page}.svelte`.
+- Documentación: `README.md`, `CHANGELOG.md`, `docs/PROGRESS.md`.
+
+### Comandos ejecutados y resultados reales
+1. `docker run --rm ... rust:1.100-bookworm cargo test` -> `8 passed; 0 failed` (incluye `csv_formula_injection_and_submission_identity`).
+2. `npm --prefix apps/web run check` -> `svelte-check found 0 errors and 0 warnings`.
+3. `npm --prefix apps/web run build` -> build estático generado en `apps/web/build` (`✔ done`).
+4. `docker compose up --build -d` (sin recrear `territorio_pgdata`) -> `db`, `api` (`Healthy`) y `web` operativos; migraciones `1..4` aplicadas (`success = t`) y las 2 cuentas existentes (`admin`, `fac.smoke.1796233192691`) preservadas.
+5. Smoke test end-to-end contra `http://localhost:8080`:
+   - `GET /exports/geojson` sin sesión -> `401`.
+   - Login `admin` -> `200`.
+   - Creación de relevamiento con etiqueta -> `201` (`code: "REL-001"`, `label: "Relevamiento A"`).
+   - Punto vinculado -> `200` (`submission_code: "REL-001"`).
+   - Subida PNG válida de `6.6 MB` (`6601573` bytes) -> `201` (`stored_bytes=53045`, redimensionada y sin EXIF).
+   - Finalización de relevamiento + edición admin con coordenadas -> `200`.
+   - Exportaciones `GeoJSON` (`945 B`), `CSV puntos` (`487 B`), `CSV encuestas` (`366 B`), `XLSX` (`6993 B`), `GPKG` vacío (`110592 B`) y `GPKG` con datos (`110592 B`) -> todas `200`; `ogrinfo -al -so` verificó capas `puntos_mapa` (`Point`, `EPSG:4326`) y `relevamientos`.

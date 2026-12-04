@@ -239,12 +239,13 @@ pub async fn upload_feature_photo(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|_| AppError::bad_request("invalid_multipart", "Carga multipart inválida."))?
+        .map_err(|err| map_multipart_err("next_field", &err))?
     {
         if field.name() == Some("file") {
-            let data = field.bytes().await.map_err(|_| {
-                AppError::bad_request("invalid_multipart", "No se pudo leer el archivo.")
-            })?;
+            let data = field
+                .bytes()
+                .await
+                .map_err(|err| map_multipart_err("field.bytes", &err))?;
             file_bytes = Some(data.to_vec());
             break;
         }
@@ -371,7 +372,7 @@ pub async fn upload_response_file(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|_| AppError::bad_request("invalid_multipart", "Carga multipart inválida."))?
+        .map_err(|err| map_multipart_err("next_field", &err))?
     {
         match field.name() {
             Some("question_id") => {
@@ -382,9 +383,10 @@ pub async fn upload_response_file(
                 }
             }
             Some("file") => {
-                let data = field.bytes().await.map_err(|_| {
-                    AppError::bad_request("invalid_multipart", "No se pudo leer el archivo.")
-                })?;
+                let data = field
+                    .bytes()
+                    .await
+                    .map_err(|err| map_multipart_err("field.bytes", &err))?;
                 file_bytes = Some(data.to_vec());
             }
             _ => {}
@@ -575,6 +577,17 @@ pub async fn get_file(
         HeaderValue::from_static("nosniff"),
     );
     Ok(resp)
+}
+
+fn map_multipart_err(stage: &str, err: &axum::extract::multipart::MultipartError) -> AppError {
+    tracing::warn!("multipart error at {stage}: status={} msg={err}", err.status());
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return AppError::unprocessable(
+            "file_too_large",
+            "La fotografía supera el máximo permitido de 15 MB.",
+        );
+    }
+    AppError::bad_request("invalid_multipart", "No se pudo leer el archivo.")
 }
 
 pub async fn delete_file(

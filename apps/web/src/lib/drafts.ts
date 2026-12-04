@@ -7,6 +7,8 @@ export interface LocalSubmissionDraft {
 	id: string;
 	userId: string;
 	projectId: string;
+	code?: string;
+	label?: string;
 	formId: string;
 	formTitle: string;
 	formVersionId: string;

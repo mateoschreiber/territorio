@@ -5,10 +5,15 @@ function projectStorageKey(userId: string): string {
 	return `territorio_active_project_${userId}`;
 }
 
+function activeSubmissionKey(userId: string, projectId: string): string {
+	return `territorio_active_submission_${userId}_${projectId}`;
+}
+
 class SessionStore {
 	user = $state<AuthUser | null>(null);
 	projects = $state<ProjectDto[]>([]);
 	activeProjectId = $state<string | null>(null);
+	activeSubmissionId = $state<string | null>(null);
 	initialized = $state(false);
 	loadingProjects = $state(false);
 	loadError = $state<string | null>(null);
@@ -32,6 +37,7 @@ class SessionStore {
 		this.user = null;
 		this.projects = [];
 		this.activeProjectId = null;
+		this.activeSubmissionId = null;
 		this.loadError = null;
 	}
 
@@ -93,6 +99,24 @@ class SessionStore {
 			const key = projectStorageKey(this.user.id);
 			if (projectId) {
 				sessionStorage.setItem(key, projectId);
+				this.activeSubmissionId = sessionStorage.getItem(
+					activeSubmissionKey(this.user.id, projectId)
+				);
+			} else {
+				sessionStorage.removeItem(key);
+				this.activeSubmissionId = null;
+			}
+		} else {
+			this.activeSubmissionId = null;
+		}
+	}
+
+	setActiveSubmission(submissionId: string | null): void {
+		this.activeSubmissionId = submissionId;
+		if (typeof sessionStorage !== 'undefined' && this.user && this.activeProjectId) {
+			const key = activeSubmissionKey(this.user.id, this.activeProjectId);
+			if (submissionId) {
+				sessionStorage.setItem(key, submissionId);
 			} else {
 				sessionStorage.removeItem(key);
 			}

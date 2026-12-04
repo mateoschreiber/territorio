@@ -14,6 +14,7 @@ use crate::modules::audit::record_audit;
 use crate::modules::auth::{AdminUser, AuthUser};
 use crate::modules::files::{FileSummaryDto, remove_stored_files};
 use crate::modules::projects::ensure_project_access;
+use crate::modules::submissions::{format_submission_code, next_submission_seq};
 
 #[derive(Serialize, FromRow)]
 pub struct MarkerTypeDto {
@@ -74,6 +75,8 @@ pub struct GeoFeaturePropertiesDto {
     pub id: Uuid,
     pub project_id: Uuid,
     pub submission_id: Uuid,
+    pub submission_code: String,
+    pub submission_label: String,
     pub submission_status: String,
     pub marker_type_id: Uuid,
     pub category_snapshot: Value,
@@ -598,6 +601,8 @@ struct FeatureRow {
     id: Uuid,
     project_id: Uuid,
     submission_id: Uuid,
+    submission_seq_number: i32,
+    submission_label: String,
     submission_status: String,
     marker_type_id: Uuid,
     category_snapshot: Value,
@@ -678,6 +683,8 @@ fn row_to_geojson(row: FeatureRow, photos: Vec<FileSummaryDto>) -> GeoFeatureDto
             id: row.id,
             project_id: row.project_id,
             submission_id: row.submission_id,
+            submission_code: format_submission_code(row.submission_seq_number),
+            submission_label: row.submission_label,
             submission_status: row.submission_status,
             marker_type_id: row.marker_type_id,
             category_snapshot: row.category_snapshot,
@@ -730,6 +737,8 @@ pub async fn list_features(
             gf.id,
             gf.project_id,
             gf.submission_id,
+            s.seq_number AS submission_seq_number,
+            s.label AS submission_label,
             s.status AS submission_status,
             gf.marker_type_id,
             gf.category_snapshot,
@@ -909,15 +918,17 @@ pub async fn upsert_feature(
                 }
                 None => {
                     let new_sid = Uuid::new_v4();
+                    let seq = next_submission_seq(&mut tx, project_id).await?;
                     sqlx::query(
                         r#"
-                        INSERT INTO submissions (id, project_id, facilitator_id, participation_mode, status, revision)
-                        VALUES ($1, $2, $3, 'anonymous', 'draft', 1)
+                        INSERT INTO submissions (id, project_id, facilitator_id, participation_mode, status, revision, seq_number, label)
+                        VALUES ($1, $2, $3, 'anonymous', 'draft', 1, $4, '')
                         "#,
                     )
                     .bind(new_sid)
                     .bind(project_id)
                     .bind(user.id)
+                    .bind(seq)
                     .execute(&mut *tx)
                     .await?;
                     new_sid
@@ -1218,6 +1229,8 @@ async fn fetch_single_feature(
             gf.id,
             gf.project_id,
             gf.submission_id,
+            s.seq_number AS submission_seq_number,
+            s.label AS submission_label,
             s.status AS submission_status,
             gf.marker_type_id,
             gf.category_snapshot,

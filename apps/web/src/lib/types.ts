@@ -120,6 +120,9 @@ export interface ProjectSummaryResponse {
 	} | null;
 	recent_submissions: Array<{
 		id: string;
+		seq_number: number;
+		code: string;
+		label: string;
 		status: SubmissionStatus;
 		participation_mode: SubmissionParticipationMode;
 		form_title: string | null;
@@ -200,6 +203,9 @@ export interface VoluntaryData {
 export interface SubmissionListItemDto {
 	id: string;
 	project_id: string;
+	seq_number: number;
+	code: string;
+	label: string;
 	facilitator_id: string;
 	facilitator_name: string;
 	participation_mode: SubmissionParticipationMode;
@@ -219,6 +225,9 @@ export interface SubmissionDetailResponse {
 	submission: {
 		id: string;
 		project_id: string;
+		seq_number: number;
+		code: string;
+		label: string;
 		facilitator_id: string;
 		facilitator_name: string;
 		participation_mode: SubmissionParticipationMode;
@@ -281,6 +290,8 @@ export interface GeoFeatureProperties {
 	id: string;
 	project_id: string;
 	submission_id: string;
+	submission_code: string;
+	submission_label: string;
 	submission_status: SubmissionStatus;
 	marker_type_id: string;
 	category_snapshot: {

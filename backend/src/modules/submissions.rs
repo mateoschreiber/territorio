@@ -18,6 +18,10 @@ use crate::modules::projects::ensure_project_access;
 pub struct SubmissionListItemDto {
     pub id: Uuid,
     pub project_id: Uuid,
+    pub seq_number: i32,
+    #[sqlx(skip)]
+    pub code: String,
+    pub label: String,
     pub facilitator_id: Uuid,
     pub facilitator_name: String,
     pub participation_mode: String,
@@ -44,6 +48,9 @@ pub struct SubmissionsListResponse {
 pub struct SubmissionHeaderDto {
     pub id: Uuid,
     pub project_id: Uuid,
+    pub seq_number: i32,
+    pub code: String,
+    pub label: String,
     pub facilitator_id: Uuid,
     pub facilitator_name: String,
     pub participation_mode: String,
@@ -91,11 +98,26 @@ pub struct SubmissionListQuery {
 }
 
 #[derive(Deserialize)]
+pub struct CreateSubmissionRequest {
+    pub id: Option<Uuid>,
+    pub label: Option<String>,
+    pub participation_mode: Option<String>,
+    pub form_version_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateSubmissionMetaRequest {
+    pub label: Option<String>,
+    pub participation_mode: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct UpsertSubmissionRequest {
     pub form_version_id: Uuid,
     pub participation_mode: String,
     #[serde(default = "default_true")]
     pub started: bool,
+    pub label: Option<String>,
     pub answers: Value,
     pub voluntary_data: Option<Value>,
     pub expected_revision: Option<i32>,
@@ -116,6 +138,44 @@ pub struct AdminEditSubmissionRequest {
 
 fn default_true() -> bool {
     true
+}
+
+pub fn format_submission_code(seq_number: i32) -> String {
+    format!("REL-{seq_number:03}")
+}
+
+pub fn normalize_submission_label(raw: Option<&str>) -> Result<String, AppError> {
+    let Some(raw) = raw else {
+        return Ok(String::new());
+    };
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > 120 {
+        return Err(AppError::unprocessable(
+            "invalid_submission_label",
+            "El nombre del relevamiento no puede superar los 120 caracteres.",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub async fn next_submission_seq(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+) -> Result<i32, AppError> {
+    let lock_key = (project_id.as_u128() & 0x7FFF_FFFF_FFFF_FFFF) as i64;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(lock_key)
+        .execute(&mut **tx)
+        .await?;
+
+    let next: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(seq_number), 0) + 1 FROM submissions WHERE project_id = $1",
+    )
+    .bind(project_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    Ok(next)
 }
 
 fn validate_participation_mode(mode: &str) -> Result<&'static str, AppError> {
@@ -209,11 +269,13 @@ pub async fn list_submissions(
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let submissions = sqlx::query_as::<_, SubmissionListItemDto>(
+    let mut submissions = sqlx::query_as::<_, SubmissionListItemDto>(
         r#"
         SELECT
             s.id,
             s.project_id,
+            s.seq_number,
+            s.label,
             s.facilitator_id,
             u.display_name AS facilitator_name,
             s.participation_mode,
@@ -254,6 +316,10 @@ pub async fn list_submissions(
     .fetch_all(&state.pool)
     .await?;
 
+    for s in &mut submissions {
+        s.code = format_submission_code(s.seq_number);
+    }
+
     Ok(Json(SubmissionsListResponse {
         submissions,
         limit,
@@ -267,6 +333,199 @@ pub async fn get_submission(
     Path((project_id, submission_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<SubmissionDetailResponse>, AppError> {
     ensure_project_access(&state.pool, &user, project_id).await?;
+    fetch_submission_detail(&state.pool, &user, project_id, submission_id)
+        .await
+        .map(Json)
+}
+
+pub async fn create_submission(
+    user: AuthUser,
+    State(state): State<AppState>,
+    Path(project_id): Path<Uuid>,
+    Json(payload): Json<CreateSubmissionRequest>,
+) -> Result<(axum::http::StatusCode, Json<SubmissionDetailResponse>), AppError> {
+    let project = ensure_project_access(&state.pool, &user, project_id).await?;
+    if project.status == "archived" {
+        return Err(AppError::conflict(
+            "project_archived",
+            "El proyecto está archivado; no admite nuevos relevamientos.",
+        ));
+    }
+    if project.status == "draft" && !user.is_admin() {
+        return Err(AppError::conflict(
+            "project_not_active",
+            "El proyecto aún está en borrador y no admite relevamientos de campo.",
+        ));
+    }
+
+    let label = normalize_submission_label(payload.label.as_deref())?;
+    let allow_anonymous = project
+        .config
+        .get("allow_anonymous")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let mode = match payload.participation_mode.as_deref() {
+        Some(m) => validate_participation_mode(m)?,
+        None if allow_anonymous => "anonymous",
+        None => "voluntary",
+    };
+    if mode == "anonymous" && !allow_anonymous {
+        return Err(AppError::unprocessable(
+            "anonymous_disabled",
+            "Este proyecto requiere datos voluntarios de participación.",
+        ));
+    }
+
+    let submission_id = payload.id.unwrap_or_else(Uuid::new_v4);
+    let mut tx = state.pool.begin().await?;
+
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT facilitator_id FROM submissions WHERE id = $1 AND project_id = $2 FOR UPDATE",
+    )
+    .bind(submission_id)
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some(owner_id) = existing {
+        tx.rollback().await?;
+        if !user.is_admin() && owner_id != user.id {
+            return Err(AppError::forbidden(
+                "Ya existe un relevamiento con ese identificador.",
+            ));
+        }
+        let detail = fetch_submission_detail(&state.pool, &user, project_id, submission_id).await?;
+        return Ok((axum::http::StatusCode::OK, Json(detail)));
+    }
+
+    if let Some(fv_id) = payload.form_version_id {
+        let fv_status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM form_versions WHERE id = $1 AND project_id = $2",
+        )
+        .bind(fv_id)
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(fv_status) = fv_status else {
+            return Err(AppError::not_found(
+                "La versión de formulario indicada no existe en este proyecto.",
+            ));
+        };
+        if fv_status != "published" {
+            return Err(AppError::unprocessable(
+                "form_version_not_published",
+                "Solo se pueden iniciar relevamientos sobre una versión publicada.",
+            ));
+        }
+    }
+
+    let seq = next_submission_seq(&mut tx, project_id).await?;
+    sqlx::query(
+        r#"
+        INSERT INTO submissions (id, project_id, facilitator_id, participation_mode, status, revision, seq_number, label)
+        VALUES ($1, $2, $3, $4, 'draft', 1, $5, $6)
+        "#,
+    )
+    .bind(submission_id)
+    .bind(project_id)
+    .bind(user.id)
+    .bind(mode)
+    .bind(seq)
+    .bind(&label)
+    .execute(&mut *tx)
+    .await?;
+
+    if let Some(fv_id) = payload.form_version_id {
+        sqlx::query(
+            r#"
+            INSERT INTO survey_responses (submission_id, project_id, form_version_id, started, answers)
+            VALUES ($1, $2, $3, FALSE, '{}'::jsonb)
+            "#,
+        )
+        .bind(submission_id)
+        .bind(project_id)
+        .bind(fv_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    let detail = fetch_submission_detail(&state.pool, &user, project_id, submission_id).await?;
+    Ok((axum::http::StatusCode::CREATED, Json(detail)))
+}
+
+pub async fn update_submission_meta(
+    user: AuthUser,
+    State(state): State<AppState>,
+    Path((project_id, submission_id)): Path<(Uuid, Uuid)>,
+    Json(payload): Json<UpdateSubmissionMetaRequest>,
+) -> Result<Json<SubmissionDetailResponse>, AppError> {
+    let project = ensure_project_access(&state.pool, &user, project_id).await?;
+    let allow_anonymous = project
+        .config
+        .get("allow_anonymous")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let mut tx = state.pool.begin().await?;
+    let sub: Option<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT facilitator_id, status, label, participation_mode FROM submissions WHERE id = $1 AND project_id = $2 FOR UPDATE",
+    )
+    .bind(submission_id)
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((owner_id, status, current_label, current_mode)) = sub else {
+        return Err(AppError::not_found("Relevamiento no encontrado."));
+    };
+    if !user.is_admin() && owner_id != user.id {
+        return Err(AppError::forbidden(
+            "Solo puedes editar tus propios relevamientos.",
+        ));
+    }
+    if status != "draft" && !user.is_admin() {
+        return Err(AppError::conflict(
+            "submission_locked",
+            "Este relevamiento ya fue finalizado.",
+        ));
+    }
+
+    let next_label = match payload.label.as_deref() {
+        Some(raw) => normalize_submission_label(Some(raw))?,
+        None => current_label,
+    };
+    let next_mode = match payload.participation_mode.as_deref() {
+        Some(m) => {
+            let valid = validate_participation_mode(m)?;
+            if valid == "anonymous" && !allow_anonymous {
+                return Err(AppError::unprocessable(
+                    "anonymous_disabled",
+                    "Este proyecto requiere datos voluntarios de participación.",
+                ));
+            }
+            valid.to_string()
+        }
+        None => current_mode,
+    };
+
+    sqlx::query(
+        "UPDATE submissions SET label = $2, participation_mode = $3, updated_at = now() WHERE id = $1",
+    )
+    .bind(submission_id)
+    .bind(&next_label)
+    .bind(&next_mode)
+    .execute(&mut *tx)
+    .await?;
+
+    if next_mode == "anonymous" {
+        sqlx::query("DELETE FROM respondent_data WHERE submission_id = $1")
+            .bind(submission_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    tx.commit().await?;
     fetch_submission_detail(&state.pool, &user, project_id, submission_id)
         .await
         .map(Json)
@@ -293,6 +552,10 @@ pub async fn upsert_submission(
     }
 
     let clean_voluntary = normalize_voluntary_data(mode, payload.voluntary_data)?;
+    let requested_label = match payload.label.as_deref() {
+        Some(raw) => Some(normalize_submission_label(Some(raw))?),
+        None => None,
+    };
 
     let fv_row: Option<(String, Value)> = sqlx::query_as(
         "SELECT status, schema_json FROM form_versions WHERE id = $1 AND project_id = $2",
@@ -347,16 +610,20 @@ pub async fn upsert_submission(
                 ));
             }
 
+            let seq = next_submission_seq(&mut tx, project_id).await?;
+            let initial_label = requested_label.as_deref().unwrap_or("");
             sqlx::query(
                 r#"
-                INSERT INTO submissions (id, project_id, facilitator_id, participation_mode, status, revision)
-                VALUES ($1, $2, $3, $4, 'draft', 1)
+                INSERT INTO submissions (id, project_id, facilitator_id, participation_mode, status, revision, seq_number, label)
+                VALUES ($1, $2, $3, $4, 'draft', 1, $5, $6)
                 "#,
             )
             .bind(submission_id)
             .bind(project_id)
             .bind(user.id)
             .bind(mode)
+            .bind(seq)
+            .bind(initial_label)
             .execute(&mut *tx)
             .await?;
 
@@ -452,12 +719,16 @@ pub async fn upsert_submission(
             sqlx::query(
                 r#"
                 UPDATE submissions
-                SET participation_mode = $2, revision = revision + 1, updated_at = now()
+                SET participation_mode = $2,
+                    label = COALESCE($3, label),
+                    revision = revision + 1,
+                    updated_at = now()
                 WHERE id = $1
                 "#,
             )
             .bind(submission_id)
             .bind(mode)
+            .bind(requested_label.as_deref())
             .execute(&mut *tx)
             .await?;
 
@@ -787,6 +1058,8 @@ fn diff_answer_keys(old_val: &Value, new_val: &Value) -> Vec<String> {
 struct DetailRow {
     id: Uuid,
     project_id: Uuid,
+    seq_number: i32,
+    label: String,
     facilitator_id: Uuid,
     facilitator_name: String,
     participation_mode: String,
@@ -820,6 +1093,8 @@ async fn fetch_submission_detail(
         SELECT
             s.id,
             s.project_id,
+            s.seq_number,
+            s.label,
             s.facilitator_id,
             u.display_name AS facilitator_name,
             s.participation_mode,
@@ -916,6 +1191,9 @@ async fn fetch_submission_detail(
         submission: SubmissionHeaderDto {
             id: row.id,
             project_id: row.project_id,
+            seq_number: row.seq_number,
+            code: format_submission_code(row.seq_number),
+            label: row.label,
             facilitator_id: row.facilitator_id,
             facilitator_name: row.facilitator_name,
             participation_mode: row.participation_mode,

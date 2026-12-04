@@ -4,7 +4,7 @@
 
 Diseñada con enfoque *mobile-first* para facilitadores en terreno (desde `320 px`) y optimizada para gestión y revisión en escritorio. Permite recopilar encuestas versionadas, propuestas georreferenciadas con GPS o ubicación manual y evidencias fotográficas privadas sin exigir cuentas a los vecinos ni depender de APIs comerciales pagas.
 
-> **Estado actual (`v1.0`):** núcleo operativo completo en estado **100 % virgen** (sin datos de demostración ni plantillas precargadas; proyectos, formularios y categorías se configuran manualmente). La próxima iteración (`v1.1`) incorporará análisis estadístico SQL/ECharts y exportación GIS/GeoPackage para QGIS.
+> **Estado actual (`v1.0`):** núcleo operativo completo en estado **100 % virgen** (sin datos de demostración ni plantillas precargadas; proyectos, formularios y categorías se configuran manualmente), con flujo unificado de relevamientos (`REL-00X`), carga fotográfica cámara/galería hasta 15 MB y exportación directa en **Excel (.xlsx)**, **CSV**, **GeoJSON** y **GeoPackage (.gpkg)**. La próxima iteración (`v1.1`) incorporará agregaciones estadísticas SQL con ECharts y cola offline para fotografías.
 
 ---
 
@@ -29,7 +29,7 @@ flowchart LR
 
 | Capa | Tecnología | Rol en la plataforma |
 |---|---|---|
-| **Backend** | Rust estable + Axum 0.8 + Tokio + SQLx 0.8 | Binario único modular (`territorio-api`), migraciones SQL, Argon2id, procesamiento de imagen (`image` 0.25). |
+| **Backend** | Rust estable + Axum 0.8 + Tokio + SQLx 0.8 | Binario único modular (`territorio-api`), migraciones SQL, Argon2id, procesamiento de imagen (`image` 0.25), `rust_xlsxwriter` y `ogr2ogr` (GDAL) para GeoPackage. |
 | **Base de datos** | PostgreSQL 17 + PostGIS 3.5 | Geometrías `Point` EPSG:4326 con índice GiST, `JSONB` para formularios/respuestas y auditoría inmutable. |
 | **Frontend** | SvelteKit + Svelte 5 + TypeScript + Tailwind CSS v4 | SPA estático (`adapter-static`), sin runtime de Node en producción. |
 | **Mapa y offline** | MapLibre GL JS + Dexie (IndexedDB) + Service Worker | Carga diferida de mapa vectorial/raster en `/mapa` y borradores locales recuperables. |
@@ -43,9 +43,10 @@ flowchart LR
 |---|---|---|
 | **Cuentas y acceso** | **Operativo (`v1.0`)** | Sesiones opacas `HttpOnly` revocables (SHA-256), Argon2id, límite de intentos por IP y cuenta, guarda CSRF por origen, CRUD exclusivo de administradores, protección del último admin activo y desactivación segura ante referencias. |
 | **Proyectos multiproyecto** | **Operativo (`v1.0`)** | Creación, edición, centro de mapa configurable, asignación de facilitadores, duplicación limpia de configuración base y archivo preservando historial. |
-| **Encuestas versionadas** | **Operativo (`v1.0`)** | Constructor visual desde cero por secciones, 9 tipos de pregunta y lógica condicional, publicación inmutable, relevamiento anónimo/voluntario, borradores locales/servidor y corrección administrativa auditada. |
-| **Mapa, GPS y fotos** | **Operativo (`v1.0`)** | Mapa full-bleed centrado por defecto en Encarnación (`-27.3334, -55.8569`), capas base **Mapa** (vectorial OpenFreeMap Liberty), **Calles** (OSM) y **Satélite**, clustering GeoJSON por `bbox`, GPS/manual/ajuste, categorías configurables por proyecto y fotografías privadas sin EXIF (`2048 px` / `320 px`) con lightbox nativo. |
-| **Resiliencia avanzada y GIS** | **Planificado (`v1.1`)** | Cola offline para fotografías, clonación completa de formularios/categorías, agregaciones SQL con ECharts y exportación GeoJSON, CSV, XLSX y GeoPackage (QGIS). |
+| **Encuestas versionadas** | **Operativo (`v1.0`)** | Constructor visual desde cero por secciones, 9 tipos de pregunta y lógica condicional, publicación inmutable, relevamiento identificable (`REL-00X` + nombre opcional), modalidad anónima/voluntaria, borradores locales/servidor y corrección administrativa auditada. |
+| **Mapa, GPS y fotos** | **Operativo (`v1.0`)** | Mapa full-bleed centrado por defecto en Encarnación (`-27.3334, -55.8569`), capas base **Mapa** (vectorial OpenFreeMap Liberty), **Calles** (OSM) y **Satélite**, clustering GeoJSON por `bbox`, GPS/manual/ajuste, relevamiento activo compartido con Encuesta, filtro por relevamiento, edición directa de puntos y fotografías privadas sin EXIF (`2048 px` / `320 px`) desde cámara o galería. |
+| **Exportación GIS y tablas** | **Operativo (`v1.0`)** | Exportación administrativa bajo demanda (omitiendo `respondent_data` por defecto y neutralizando fórmulas CSV/XLSX) en **GeoJSON**, **CSV** (encuestas y puntos), **Excel (.xlsx)** multi-hoja y **GeoPackage (.gpkg)** `EPSG:4326` para QGIS. |
+| **Resiliencia avanzada y estadística** | **Planificado (`v1.1`)** | Cola offline para fotografías, clonación completa de formularios/categorías y agregaciones estadísticas SQL con ECharts. |
 
 ---
 

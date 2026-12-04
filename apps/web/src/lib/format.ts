@@ -124,6 +124,11 @@ export function modeLabel(mode?: ParticipationMode): string {
 	}
 }
 
+export function submissionDisplayName(code: string, label?: string | null): string {
+	const clean = label?.trim();
+	return clean ? `${code} · ${clean}` : code;
+}
+
 export function formatDate(iso: string): string {
 	const d = new Date(iso);
 	if (Number.isNaN(d.getTime())) return iso;

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Correcciones de campo: fotos, flujo unificado de relevamientos, edición y exportación (2026-12-04)
+- **Carga de fotografías (`main.rs`, `files.rs`, `image-upload.ts`, `mapa/+page.svelte`, `relevamiento/+page.svelte`)**: corregido `DefaultBodyLimit::max(16 MiB)` en rutas multipart de Axum (antes limitado a 2 MiB por defecto, causaba *"No se pudo leer el archivo"* en fotos de cámara), mensajes claros de error por tamaño, pre-redimensionado JPEG en cliente (`2048 px`) y botones separados **Tomar foto** (`capture="environment"`) y **Elegir de galería** (sin `capture`).
+- **Identificación y flujo unificado Relevamiento ↔ Mapa (`0004_submission_identity.sql`, `submissions.rs`, `map.rs`, `projects.rs`, `StartSubmissionModal.svelte`)**: código correlativo por proyecto (`REL-001`, `REL-002`…) y nombre opcional en `submissions`, endpoints `POST /submissions` y `PATCH /submissions/{id}`, contexto persistente de relevamiento activo compartido entre Encuesta y Mapa, banner activo en `/mapa`, trazabilidad por relevamiento en cada punto, filtro por relevamiento y resaltado de puntos hermanos.
+- **Edición directa de puntos (`mapa/+page.svelte`)**: eliminado el botón **"Finalizar"** individual de la tarjeta de cada punto del mapa (el cierre se realiza solo a nivel del relevamiento completo) y unificado el flujo de edición/movimiento de pin y gestión de fotos tanto en borradores como en corrección administrativa auditada.
+- **Exportación de datos (`exports.rs`, `ExportModal.svelte`, `backend/Dockerfile`)**: exportación exclusiva de administradores en **GeoJSON**, **CSV** (encuestas y puntos con BOM UTF-8 y protección contra inyección de fórmulas), **XLSX** (`rust_xlsxwriter`, 3 hojas) y **GeoPackage (`.gpkg`)** `EPSG:4326` mediante `ogr2ogr` (`gdal-bin`), omitiendo `respondent_data` y registrando auditoría `project.exported`.
+
 ### Preparación para producción (`v1.0` virgen, mapa vivo y endurecimiento) (2026-12-03)
 - **Estado 100 % virgen**: eliminadas `villa_candida_template()` (`forms.rs`), `default_villa_candida_marker_types()` / `seed_default` (`map.rs`), botones de plantilla/semilla en `/encuestas` y `/mapa`, y el script sintético `scripts/smoke.ps1`. Todo proyecto, formulario y categoría se carga manualmente desde cero.
 - **Mapa vectorial vivo (`/mapa`)**: estilo vectorial **OpenFreeMap Liberty** como capa predeterminada (**Mapa**) con fallback automático a **Calles** (OSM) y selector a **Satélite** (Esri World Imagery), conservando capas GeoJSON/clusters en `style.load`.

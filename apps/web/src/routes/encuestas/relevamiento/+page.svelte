@@ -11,10 +11,13 @@
 		CloudOff,
 		RefreshCw,
 		ShieldCheck,
-		Pencil
+		Pencil,
+		MapPin
 	} from '@lucide/svelte';
 	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
+	import { prepareImageForUpload } from '$lib/image-upload';
+	import { submissionDisplayName } from '$lib/format';
 	import {
 		deleteLocalDraft,
 		getLocalDraft,
@@ -46,6 +49,11 @@
 	let formVersionId = $state('');
 	let versionNumber = $state(1);
 	let schema = $state<FormSchema>({ sections: [] });
+	let submissionCode = $state('');
+	let submissionLabel = $state('');
+	let featureCount = $state(0);
+	let editingLabel = $state(false);
+	let labelDraft = $state('');
 
 	let status = $state<SubmissionStatus>('draft');
 	let serverRevision = $state<number | null>(null);
@@ -154,20 +162,54 @@
 			}
 
 			const remote = await api.submissions.get(pid, submissionId);
+			submissionCode = remote.submission.code;
+			submissionLabel = remote.submission.label;
+			labelDraft = remote.submission.label;
+			featureCount = remote.feature_count;
+			status = remote.submission.status;
+			serverRevision = remote.submission.revision;
+			participationMode = remote.submission.participation_mode;
+			voluntaryData = remote.voluntary_data ? { ...remote.voluntary_data } : {};
+			if (status === 'draft') {
+				session.setActiveSubmission(submissionId);
+			}
+
 			if (!remote.form_version || !remote.survey_response) {
-				errorMessage = 'Este relevamiento corresponde solo a puntos en mapa; ábrelo desde Mapa.';
-				loading = false;
+				const formsRes = await api.forms.list(pid);
+				const firstPublished = formsRes.forms.find((f) => f.published_version !== null);
+				if (firstPublished?.published_version && session.activeProject?.config?.participation_mode !== 'map_only') {
+					const detail = await api.forms.get(pid, firstPublished.id);
+					const ver = detail.versions.find((v) => v.id === firstPublished.published_version?.id);
+					if (ver) {
+						formId = detail.form.id;
+						formTitle = detail.form.title;
+						formVersionId = ver.id;
+						versionNumber = ver.version_number;
+						schema = ver.schema_json;
+						answers = {};
+						syncState = 'synced';
+						if (status === 'finalized' || status === 'reviewed') {
+							currentStep = schema.sections.length;
+						}
+						return;
+					}
+				}
+				formId = '';
+				formTitle = 'Relevamiento en mapa';
+				formVersionId = '';
+				versionNumber = 1;
+				schema = { sections: [] };
+				answers = {};
+				syncState = 'synced';
+				currentStep = 0;
 				return;
 			}
+
 			formId = remote.form_version.form_id;
 			formTitle = remote.form_version.form_title;
 			formVersionId = remote.form_version.id;
 			versionNumber = remote.form_version.version_number;
 			schema = remote.form_version.schema_json;
-			status = remote.submission.status;
-			serverRevision = remote.submission.revision;
-			participationMode = remote.submission.participation_mode;
-			voluntaryData = remote.voluntary_data ? { ...remote.voluntary_data } : {};
 			answers = { ...remote.survey_response.answers };
 			syncState = 'synced';
 			if (status === 'finalized' || status === 'reviewed') {
@@ -250,6 +292,9 @@
 					expected_revision: serverRevision ?? undefined
 				});
 				serverRevision = res.submission.revision;
+				submissionCode = res.submission.code;
+				submissionLabel = res.submission.label;
+				featureCount = res.feature_count;
 				conflictServerRevision = null;
 				if (isNewParam) {
 					await goto(`/encuestas/relevamiento?id=${encodeURIComponent(submissionId)}`, {
@@ -343,6 +388,26 @@
 	const isSummaryStep = $derived(currentStep >= schema.sections.length);
 	const currentSection = $derived(schema.sections[currentStep] ?? null);
 
+	async function saveSubmissionLabel(event: SubmitEvent) {
+		event.preventDefault();
+		if (!session.activeProjectId) return;
+		busy = true;
+		errorMessage = '';
+		try {
+			const res = await api.submissions.updateMeta(session.activeProjectId, submissionId, {
+				label: labelDraft.trim()
+			});
+			submissionLabel = res.submission.label;
+			labelDraft = res.submission.label;
+			editingLabel = false;
+			successMessage = 'Nombre del relevamiento actualizado.';
+		} catch (err) {
+			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo actualizar el nombre.';
+		} finally {
+			busy = false;
+		}
+	}
+
 	async function handleFinalize() {
 		if (!session.activeProjectId) return;
 		errorMessage = '';
@@ -361,10 +426,15 @@
 				await activeSyncPromise;
 			}
 			if (syncState !== 'synced' || serverRevision === null) {
-				const ok = await syncDraftToServer();
-				if (!ok || serverRevision === null) {
-					errorMessage = 'No se pudo sincronizar el borrador antes de finalizar.';
-					return;
+				if (formVersionId) {
+					const ok = await syncDraftToServer();
+					if (!ok || serverRevision === null) {
+						errorMessage = 'No se pudo sincronizar el borrador antes de finalizar.';
+						return;
+					}
+				} else {
+					const latest = await api.submissions.get(session.activeProjectId, submissionId);
+					serverRevision = latest.submission.revision;
 				}
 			}
 			const res = await api.submissions.finalize(
@@ -373,6 +443,9 @@
 				serverRevision
 			);
 			await deleteLocalDraft(submissionId);
+			if (session.activeSubmissionId === submissionId) {
+				session.setActiveSubmission(null);
+			}
 			status = res.submission.status;
 			serverRevision = res.submission.revision;
 			syncState = 'synced';
@@ -432,7 +505,8 @@
 					return;
 				}
 			}
-			const uploaded = await api.files.uploadResponseFile(pid, submissionId, qId, file);
+			const prepared = await prepareImageForUpload(file);
+			const uploaded = await api.files.uploadResponseFile(pid, submissionId, qId, prepared);
 			const prev = Array.isArray(answers[qId]) ? [...(answers[qId] as string[])] : [];
 			setAnswer(qId, [...prev, uploaded.id]);
 			successMessage = 'Archivo adjuntado al relevamiento.';
@@ -500,12 +574,13 @@
 					<span>Volver a encuestas</span>
 				</button>
 
-				{#if status === 'draft' && session.activeProject?.config?.participation_mode !== 'survey_only'}
+				{#if session.activeProject?.config?.participation_mode !== 'survey_only'}
 					<a
 						href="/mapa?submission={encodeURIComponent(submissionId)}"
 						class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-brand bg-brand-soft px-3 text-xs font-semibold text-brand"
 					>
-						<span>Puntos en mapa</span>
+						<MapPin class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>{status === 'draft' ? `Mapa (${featureCount} pts)` : `Ver puntos (${featureCount})`}</span>
 					</a>
 				{/if}
 			</div>
@@ -586,7 +661,58 @@
 		{/if}
 
 		<header class="rounded-xl border border-border bg-surface p-4 sm:p-5">
-			<h1 class="text-lg font-semibold text-ink">{formTitle} (v{versionNumber})</h1>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div>
+					{#if submissionCode}
+						<p class="text-xs font-semibold tracking-wide text-brand uppercase">
+							{submissionDisplayName(submissionCode, submissionLabel)}
+						</p>
+					{/if}
+					<h1 class="text-lg font-semibold text-ink">
+						{formVersionId ? `${formTitle} (v${versionNumber})` : formTitle}
+					</h1>
+				</div>
+				{#if status === 'draft' && serverRevision !== null && !editingLabel}
+					<button
+						type="button"
+						onclick={() => (editingLabel = true)}
+						class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-xs font-medium text-ink hover:bg-surface-subtle"
+					>
+						<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>{submissionLabel ? 'Renombrar' : 'Poner nombre'}</span>
+					</button>
+				{/if}
+			</div>
+
+			{#if editingLabel}
+				<form onsubmit={saveSubmissionLabel} class="mt-3 flex flex-wrap gap-2">
+					<input
+						type="text"
+						maxlength="120"
+						bind:value={labelDraft}
+						placeholder="Ej. Relevamiento A"
+						class="touch-target min-w-[200px] flex-1 rounded-lg border border-border bg-canvas px-3 text-sm text-ink"
+					/>
+					<button
+						type="submit"
+						disabled={busy}
+						class="touch-target rounded-lg bg-brand px-3.5 text-xs font-semibold text-white"
+					>
+						Guardar nombre
+					</button>
+					<button
+						type="button"
+						onclick={() => {
+							editingLabel = false;
+							labelDraft = submissionLabel;
+						}}
+						class="touch-target rounded-lg border border-border bg-canvas px-3 text-xs text-ink"
+					>
+						Cancelar
+					</button>
+				</form>
+			{/if}
+
 			{#if schema.sections.length > 0}
 				<div class="mt-3">
 					<div class="mb-1.5 flex justify-between text-xs text-ink-muted">
@@ -871,15 +997,27 @@
 								{@const attachedIds = Array.isArray(answers[q.id]) ? (answers[q.id] as string[]) : []}
 								<div class="space-y-2">
 									{#if !isReadOnly(q)}
-										<label class="touch-target inline-flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-brand bg-brand-soft/40 px-3.5 text-xs font-semibold text-brand">
-											<span>Adjuntar fotografía (JPEG/PNG/WebP)</span>
-											<input
-												type="file"
-												accept="image/jpeg,image/png,image/webp"
-												onchange={(e) => handleSurveyFileUpload(q.id, e)}
-												class="sr-only"
-											/>
-										</label>
+										<div class="flex flex-wrap gap-2">
+											<label class="touch-target inline-flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-brand bg-brand-soft/40 px-3.5 text-xs font-semibold text-brand">
+												<span>Tomar foto</span>
+												<input
+													type="file"
+													accept="image/*"
+													capture="environment"
+													onchange={(e) => handleSurveyFileUpload(q.id, e)}
+													class="sr-only"
+												/>
+											</label>
+											<label class="touch-target inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-canvas px-3.5 text-xs font-semibold text-ink hover:bg-surface-subtle">
+												<span>Elegir de galería</span>
+												<input
+													type="file"
+													accept="image/*"
+													onchange={(e) => handleSurveyFileUpload(q.id, e)}
+													class="sr-only"
+												/>
+											</label>
+										</div>
 									{/if}
 									{#if attachedIds.length > 0}
 										<div class="flex flex-wrap gap-2">

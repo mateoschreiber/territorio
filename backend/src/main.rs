@@ -4,23 +4,27 @@ mod error;
 mod modules;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{delete, get, patch, post};
 use sqlx::PgPool;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 use crate::config::AppConfig;
 use crate::modules::auth::{self, LoginRateLimiter};
-use crate::modules::{files, forms, health, map, projects, submissions, users};
+use crate::modules::{exports, files, forms, health, map, projects, submissions, users};
 
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
     pub config: AppConfig,
     pub rate_limiter: LoginRateLimiter,
+    pub export_semaphore: Arc<Semaphore>,
 }
 
 #[tokio::main]
@@ -76,6 +80,7 @@ async fn main() {
                 pool,
                 config: config.clone(),
                 rate_limiter: LoginRateLimiter::default(),
+                export_semaphore: Arc::new(Semaphore::new(2)),
             };
 
             let app = build_router(state);
@@ -157,11 +162,13 @@ fn build_router(state: AppState) -> Router {
         )
         .route(
             "/projects/{project_id}/submissions",
-            get(submissions::list_submissions),
+            get(submissions::list_submissions).post(submissions::create_submission),
         )
         .route(
             "/projects/{project_id}/submissions/{submission_id}",
-            get(submissions::get_submission).put(submissions::upsert_submission),
+            get(submissions::get_submission)
+                .put(submissions::upsert_submission)
+                .patch(submissions::update_submission_meta),
         )
         .route(
             "/projects/{project_id}/submissions/{submission_id}/finalize",
@@ -192,6 +199,22 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/projects/{project_id}/files/{file_id}",
             delete(files::delete_file),
+        )
+        .route(
+            "/projects/{project_id}/exports/geojson",
+            get(exports::export_geojson),
+        )
+        .route(
+            "/projects/{project_id}/exports/csv",
+            get(exports::export_csv),
+        )
+        .route(
+            "/projects/{project_id}/exports/xlsx",
+            get(exports::export_xlsx),
+        )
+        .route(
+            "/projects/{project_id}/exports/gpkg",
+            get(exports::export_gpkg),
         );
 
     let upload_api = Router::new()
@@ -203,6 +226,7 @@ fn build_router(state: AppState) -> Router {
             "/projects/{project_id}/submissions/{submission_id}/files",
             post(files::upload_response_file),
         )
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(RequestBodyLimitLayer::new(16 * 1024 * 1024));
 
     Router::new()
@@ -493,5 +517,26 @@ mod tests {
 
         let thumb = image::load_from_memory(&processed.thumb_bytes).unwrap();
         assert!(thumb.width() <= MAX_THUMB_DIM && thumb.height() <= MAX_THUMB_DIM);
+    }
+
+    #[test]
+    fn csv_formula_injection_and_submission_identity() {
+        use crate::modules::exports::sanitize_csv_cell;
+        use crate::modules::submissions::{format_submission_code, normalize_submission_label};
+
+        assert_eq!(sanitize_csv_cell("=SUM(A1:A2)"), "'=SUM(A1:A2)");
+        assert_eq!(sanitize_csv_cell("+cmd"), "'+cmd");
+        assert_eq!(sanitize_csv_cell("-2+3"), "'-2+3");
+        assert_eq!(sanitize_csv_cell("@evil"), "'@evil");
+        assert_eq!(sanitize_csv_cell("  =1+1"), "'  =1+1");
+        assert_eq!(sanitize_csv_cell("Plaza Norte"), "Plaza Norte");
+
+        assert_eq!(format_submission_code(1), "REL-001");
+        assert_eq!(format_submission_code(42), "REL-042");
+        assert_eq!(
+            normalize_submission_label(Some("  Relevamiento A  ")).unwrap(),
+            "Relevamiento A"
+        );
+        assert!(normalize_submission_label(Some(&"a".repeat(121))).is_err());
     }
 }

@@ -6,10 +6,13 @@
 		Plus,
 		ArrowRight,
 		FolderKanban,
-		Clock
+		Clock,
+		Download
 	} from '@lucide/svelte';
 	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
+	import ExportModal from '$lib/components/ExportModal.svelte';
+	import StartSubmissionModal from '$lib/components/StartSubmissionModal.svelte';
 	import { listLocalDrafts, syncStateLabel, type LocalSubmissionDraft } from '$lib/drafts';
 	import {
 		formatDateTime,
@@ -18,6 +21,7 @@
 		statusBadgeClass,
 		statusLabel,
 		submissionBadgeClass,
+		submissionDisplayName,
 		submissionStatusLabel
 	} from '$lib/format';
 	import type { ProjectSummaryResponse } from '$lib/types';
@@ -27,6 +31,8 @@
 	let loading = $state(false);
 	let errorMessage = $state('');
 	let lastLoadedPid: string | null = null;
+	let exportOpen = $state(false);
+	let startModalOpen = $state(false);
 
 	$effect(() => {
 		const pid = session.activeProjectId;
@@ -57,13 +63,7 @@
 	}
 
 	function startNewSurvey() {
-		const fv = summary?.published_form?.form_version_id;
-		if (!fv) {
-			goto('/encuestas');
-			return;
-		}
-		const id = crypto.randomUUID();
-		goto(`/encuestas/relevamiento?id=${encodeURIComponent(id)}&fv=${encodeURIComponent(fv)}&new=1`);
+		startModalOpen = true;
 	}
 
 	const participationMode = $derived(session.activeProject?.config?.participation_mode ?? 'both');
@@ -135,6 +135,17 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2.5">
+				{#if session.isAdmin}
+					<button
+						type="button"
+						onclick={() => (exportOpen = true)}
+						class="touch-target inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-4 text-sm font-semibold text-ink shadow-(--shadow-xs) transition hover:bg-surface-subtle"
+					>
+						<Download class="h-4 w-4 text-brand" aria-hidden="true" />
+						<span>Exportar</span>
+					</button>
+				{/if}
+
 				{#if participationMode !== 'survey_only'}
 					<a
 						href="/mapa"
@@ -145,25 +156,23 @@
 					</a>
 				{/if}
 
-				{#if participationMode !== 'map_only'}
-					{#if summary?.published_form}
-						<button
-							type="button"
-							onclick={startNewSurvey}
-							class="touch-target inline-flex items-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white shadow-(--shadow-xs) transition hover:bg-brand-hover"
-						>
-							<Plus class="h-4 w-4" aria-hidden="true" />
-							<span>Nuevo relevamiento</span>
-						</button>
-					{:else}
-						<a
-							href="/encuestas"
-							class="touch-target inline-flex items-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white shadow-(--shadow-xs) transition hover:bg-brand-hover"
-						>
-							<ClipboardList class="h-4 w-4" aria-hidden="true" />
-							<span>{session.isAdmin ? 'Configurar formulario' : 'Ir a encuestas'}</span>
-						</a>
-					{/if}
+				{#if session.activeProject.status !== 'archived' && (summary?.published_form || participationMode !== 'survey_only')}
+					<button
+						type="button"
+						onclick={startNewSurvey}
+						class="touch-target inline-flex items-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white shadow-(--shadow-xs) transition hover:bg-brand-hover"
+					>
+						<Plus class="h-4 w-4" aria-hidden="true" />
+						<span>Nuevo relevamiento</span>
+					</button>
+				{:else if participationMode !== 'map_only' && !summary?.published_form}
+					<a
+						href="/encuestas"
+						class="touch-target inline-flex items-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white shadow-(--shadow-xs) transition hover:bg-brand-hover"
+					>
+						<ClipboardList class="h-4 w-4" aria-hidden="true" />
+						<span>{session.isAdmin ? 'Configurar formulario' : 'Ir a encuestas'}</span>
+					</a>
 				{/if}
 			</div>
 		</header>
@@ -298,10 +307,10 @@
 								<tr class="transition hover:bg-canvas/50">
 									<td class="px-5 py-3.5">
 										<p class="font-semibold text-ink">
-											{item.form_title ?? 'Relevamiento en mapa'}
+											{submissionDisplayName(item.code, item.label)}
 										</p>
 										<p class="text-xs text-ink-muted">
-											{item.facilitator_name}
+											{item.form_title ?? 'Sin encuesta aún'} · {item.facilitator_name}
 											{#if item.feature_count > 0}
 												· {item.feature_count} {item.feature_count === 1 ? 'punto' : 'puntos'}
 											{/if}
@@ -340,5 +349,20 @@
 				</div>
 			{/if}
 		</section>
+
+		{#if session.isAdmin}
+			<ExportModal
+				bind:open={exportOpen}
+				projectId={session.activeProject.id}
+				projectName={session.activeProject.name}
+			/>
+		{/if}
+
+		<StartSubmissionModal
+			bind:open={startModalOpen}
+			projectId={session.activeProject.id}
+			publishedFormVersionId={summary?.published_form?.form_version_id ?? null}
+			participationMode={participationMode}
+		/>
 	{/if}
 </div>

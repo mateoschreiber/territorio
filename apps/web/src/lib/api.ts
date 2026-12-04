@@ -212,6 +212,28 @@ export const api = {
 		},
 		get: (projectId: string, submissionId: string) =>
 			request<SubmissionDetailResponse>(`/projects/${projectId}/submissions/${submissionId}`),
+		create: (
+			projectId: string,
+			payload: {
+				id?: string;
+				label?: string;
+				participation_mode?: SubmissionParticipationMode;
+				form_version_id?: string;
+			}
+		) =>
+			request<SubmissionDetailResponse>(`/projects/${projectId}/submissions`, {
+				method: 'POST',
+				body: JSON.stringify(payload)
+			}),
+		updateMeta: (
+			projectId: string,
+			submissionId: string,
+			payload: { label?: string; participation_mode?: SubmissionParticipationMode }
+		) =>
+			request<SubmissionDetailResponse>(`/projects/${projectId}/submissions/${submissionId}`, {
+				method: 'PATCH',
+				body: JSON.stringify(payload)
+			}),
 		upsert: (
 			projectId: string,
 			submissionId: string,
@@ -219,6 +241,7 @@ export const api = {
 				form_version_id: string;
 				participation_mode: SubmissionParticipationMode;
 				started: boolean;
+				label?: string;
 				answers: Record<string, unknown>;
 				voluntary_data?: VoluntaryData | null;
 				expected_revision?: number;
@@ -389,5 +412,64 @@ export const api = {
 			request<{ ok: boolean; id: string }>(`/projects/${projectId}/files/${fileId}`, {
 				method: 'DELETE'
 			})
+	},
+	exports: {
+		download: async (
+			projectId: string,
+			kind: 'xlsx' | 'csv_submissions' | 'csv_features' | 'geojson' | 'gpkg',
+			includeDrafts = false
+		): Promise<void> => {
+			const qs = new URLSearchParams({ include_drafts: includeDrafts ? 'true' : 'false' });
+			let subPath = 'geojson';
+			let fallbackName = 'export.geojson';
+			if (kind === 'xlsx') {
+				subPath = 'xlsx';
+				fallbackName = 'datos.xlsx';
+			} else if (kind === 'csv_submissions') {
+				subPath = 'csv';
+				qs.set('dataset', 'submissions');
+				fallbackName = 'encuestas.csv';
+			} else if (kind === 'csv_features') {
+				subPath = 'csv';
+				qs.set('dataset', 'features');
+				fallbackName = 'puntos.csv';
+			} else if (kind === 'gpkg') {
+				subPath = 'gpkg';
+				fallbackName = 'territorio.gpkg';
+			}
+
+			let res: Response;
+			try {
+				res = await fetch(`/api/v1/projects/${projectId}/exports/${subPath}?${qs.toString()}`, {
+					credentials: 'same-origin'
+				});
+			} catch {
+				throw new ApiClientError(0, 'network_error', 'No se pudo conectar con el servidor.');
+			}
+
+			if (!res.ok) {
+				if (res.status === 401) unauthorizedHandler?.();
+				const body = await res.json().catch(() => null);
+				throw new ApiClientError(
+					res.status,
+					body?.error?.code ?? 'export_error',
+					body?.error?.message ?? `No se pudo generar la exportación (${res.status}).`
+				);
+			}
+
+			const disp = res.headers.get('content-disposition') ?? '';
+			const match = disp.match(/filename="([^"]+)"/);
+			const filename = match?.[1] ?? fallbackName;
+
+			const blob = await res.blob();
+			const url = URL.createObjectURL(blob);
+			const link = document.createElement('a');
+			link.href = url;
+			link.download = filename;
+			document.body.appendChild(link);
+			link.click();
+			link.remove();
+			setTimeout(() => URL.revokeObjectURL(url), 1000);
+		}
 	}
 };
