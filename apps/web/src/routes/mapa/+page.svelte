@@ -256,12 +256,13 @@
 
 	$effect(() => {
 		const pid = session.activeProjectId;
+		const linked = linkedSubmissionId;
 		if (!pid || pid !== lastProjectId) return;
-		if (linkedSubmissionId !== lastLinkedSubmissionParam) {
-			lastLinkedSubmissionParam = linkedSubmissionId;
-			if (linkedSubmissionId) {
-				filterSubmissionId = linkedSubmissionId;
-				loadActiveSubmissionContext(pid, linkedSubmissionId).then(() => {
+		if (linked !== lastLinkedSubmissionParam) {
+			lastLinkedSubmissionParam = linked;
+			if (linked) {
+				filterSubmissionId = linked;
+				loadActiveSubmissionContext(pid, linked).then(() => {
 					refreshFeatures({ fitToResults: true });
 				});
 			}
@@ -269,23 +270,29 @@
 	});
 
 	$effect(() => {
-		syncSourceData();
+		const ready = mapReady;
+		const list = visibleFeatures;
+		if (!ready || !mapInstance) return;
+		syncSourceData(list);
 	});
 
 	$effect(() => {
-		if (!mapInstance || !mapReady) return;
+		const ready = mapReady;
+		const selectedId = selectedFeature?.id ?? '';
+		const selectedSubId = selectedFeature?.properties.submission_id ?? '';
+		if (!ready || !mapInstance) return;
 		if (mapInstance.getLayer('same-submission-ring')) {
 			mapInstance.setFilter('same-submission-ring', [
 				'all',
 				['!', ['has', 'point_count']],
-				['==', ['get', 'submissionId'], selectedFeature?.properties.submission_id ?? '']
+				['==', ['get', 'submissionId'], selectedSubId]
 			]);
 		}
 		if (mapInstance.getLayer('selected-point-ring')) {
 			mapInstance.setFilter('selected-point-ring', [
 				'all',
 				['!', ['has', 'point_count']],
-				['==', ['get', 'id'], selectedFeature?.id ?? '']
+				['==', ['get', 'id'], selectedId]
 			]);
 		}
 	});
@@ -440,6 +447,7 @@
 			attributionControl: false,
 			style: buildMapStyle(activeBasemap)
 		});
+		mapInstance = map;
 
 		map.addControl(new maplibreRef.AttributionControl({ compact: true }), 'bottom-right');
 		map.addControl(new maplibreRef.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
@@ -472,7 +480,7 @@
 		map.on('click', 'unclustered-point', (e) => {
 			if (placingPin) return;
 			const id = e.features?.[0]?.properties?.id;
-			const match = features.find((f) => f.id === id);
+			const match = visibleFeatures.find((f) => f.id === id);
 			if (match) openFeatureDetail(match);
 		});
 
@@ -501,8 +509,6 @@
 				refreshFeatures();
 			}, 350);
 		});
-
-		mapInstance = map;
 	}
 
 	function setBasemap(next: BasemapId) {
@@ -531,12 +537,12 @@
 		};
 	}
 
-	function syncSourceData() {
+	function syncSourceData(list: GeoFeature[] = visibleFeatures) {
 		if (!mapInstance || !mapReady) return;
 		const src = mapInstance.getSource('territorio-features') as
 			| import('maplibre-gl').GeoJSONSource
 			| undefined;
-		src?.setData(toGeoJsonCollection(visibleFeatures));
+		src?.setData(toGeoJsonCollection(list));
 	}
 
 	async function loadProjectMapData(projectId: string) {
