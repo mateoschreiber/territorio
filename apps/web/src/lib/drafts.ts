@@ -69,6 +69,11 @@ export async function deleteLocalDraft(id: string): Promise<void> {
 	await db.submissionDrafts.delete(id);
 }
 
+export async function clearProjectLocalDrafts(userId: string, projectId: string): Promise<void> {
+	if (!db) return;
+	await db.submissionDrafts.where('[userId+projectId]').equals([userId, projectId]).delete();
+}
+
 export async function markDraftSynced(
 	id: string,
 	serverRevision: number,

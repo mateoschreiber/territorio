@@ -131,3 +131,18 @@
    - Subida PNG válida de `6.6 MB` (`6601573` bytes) -> `201` (`stored_bytes=53045`, redimensionada y sin EXIF).
    - Finalización de relevamiento + edición admin con coordenadas -> `200`.
    - Exportaciones `GeoJSON` (`945 B`), `CSV puntos` (`487 B`), `CSV encuestas` (`366 B`), `XLSX` (`6993 B`), `GPKG` vacío (`110592 B`) y `GPKG` con datos (`110592 B`) -> todas `200`; `ogrinfo -al -so` verificó capas `puntos_mapa` (`Point`, `EPSG:4326`) y `relevamientos`.
+
+---
+
+## Registro de enfoque único por pantalla, mapa despejado, visor de fotos y limpieza de respuestas (2026-12-04)
+
+### Archivos añadidos o actualizados
+- Backend (`backend/src/`): `main.rs`, `modules/submissions.rs` (`delete_submission` y `purge_project_submissions` con limpieza de `files` + `/data/uploads` y auditoría).
+- Frontend (`apps/web/src/`): `lib/{api,drafts}.ts`, `routes/{+page,mapa/+page,encuestas/+page,encuestas/relevamiento/+page}.svelte`.
+- Documentación: `README.md`, `CHANGELOG.md`, `docs/PROGRESS.md`.
+
+### Comandos ejecutados y resultados reales
+1. `npm --prefix apps/web run check && npm --prefix apps/web run build` -> `svelte-check found 0 errors and 0 warnings`; build estático generado en `apps/web/build`.
+2. `docker run --rm -v "${PWD}:/repo" -w /repo/backend rust:1.100-bookworm bash -c "cargo test --locked"` -> compilación sin advertencias; `test result: ok. 8 passed; 0 failed`.
+3. `docker compose up --build -d` (preservando `territorio_pgdata`) -> imágenes `territorio-api` y `territorio-web` reconstruidas; `db`, `api` (`Healthy`) y `web` operativos.
+4. Verificación HTTP contra `http://localhost:8080`: `/api/v1/health` -> `200`, `/api/v1/ready` -> `200` (PostGIS 3.5), `GET /mapa` -> `200`, `POST .../submissions/purge` sin sesión -> `401`, `DELETE .../submissions/{id}` sin sesión -> `401`.

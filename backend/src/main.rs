@@ -165,10 +165,15 @@ fn build_router(state: AppState) -> Router {
             get(submissions::list_submissions).post(submissions::create_submission),
         )
         .route(
+            "/projects/{project_id}/submissions/purge",
+            post(submissions::purge_project_submissions),
+        )
+        .route(
             "/projects/{project_id}/submissions/{submission_id}",
             get(submissions::get_submission)
                 .put(submissions::upsert_submission)
-                .patch(submissions::update_submission_meta),
+                .patch(submissions::update_submission_meta)
+                .delete(submissions::delete_submission),
         )
         .route(
             "/projects/{project_id}/submissions/{submission_id}/finalize",

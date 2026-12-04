@@ -275,7 +275,22 @@ export const api = {
 					method: 'PATCH',
 					body: JSON.stringify(payload)
 				}
-			)
+			),
+		remove: (projectId: string, submissionId: string) =>
+			request<{ ok: boolean; id: string; deleted_features: number; deleted_files: number }>(
+				`/projects/${projectId}/submissions/${submissionId}`,
+				{ method: 'DELETE' }
+			),
+		purge: (projectId: string) =>
+			request<{
+				ok: boolean;
+				deleted_submissions: number;
+				deleted_features: number;
+				deleted_files: number;
+			}>(`/projects/${projectId}/submissions/purge`, {
+				method: 'POST',
+				body: JSON.stringify({ confirm: true })
+			})
 	},
 	markerTypes: {
 		list: (projectId: string) =>

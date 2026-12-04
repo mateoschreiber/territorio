@@ -11,6 +11,7 @@ use crate::AppState;
 use crate::error::AppError;
 use crate::modules::audit::record_audit;
 use crate::modules::auth::{AdminUser, AuthUser};
+use crate::modules::files::remove_stored_files;
 use crate::modules::forms::{FormSchema, has_any_meaningful_answer, validate_answers};
 use crate::modules::projects::ensure_project_access;
 
@@ -134,6 +135,11 @@ pub struct AdminEditSubmissionRequest {
     pub reason: String,
     pub status: Option<String>,
     pub expected_revision: Option<i32>,
+}
+
+#[derive(Deserialize)]
+pub struct PurgeSubmissionsRequest {
+    pub confirm: bool,
 }
 
 fn default_true() -> bool {
@@ -1037,6 +1043,196 @@ pub async fn admin_edit_submission(
     tx.commit().await?;
     let detail = fetch_submission_detail(&state.pool, &admin, project_id, submission_id).await?;
     Ok(Json(detail))
+}
+
+pub async fn delete_submission(
+    user: AuthUser,
+    State(state): State<AppState>,
+    Path((project_id, submission_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, AppError> {
+    ensure_project_access(&state.pool, &user, project_id).await?;
+
+    let mut tx = state.pool.begin().await?;
+    let sub: Option<(Uuid, String, i32)> = sqlx::query_as(
+        "SELECT facilitator_id, status, seq_number FROM submissions WHERE id = $1 AND project_id = $2 FOR UPDATE",
+    )
+    .bind(submission_id)
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((owner_id, status, seq_number)) = sub else {
+        return Err(AppError::not_found("Relevamiento no encontrado."));
+    };
+
+    if !user.is_admin() {
+        if owner_id != user.id {
+            return Err(AppError::forbidden(
+                "Solo puedes eliminar tus propios relevamientos en borrador.",
+            ));
+        }
+        if status != "draft" {
+            return Err(AppError::conflict(
+                "submission_locked",
+                "Solo un administrador puede eliminar relevamientos finalizados.",
+            ));
+        }
+    }
+
+    let file_rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        r#"
+        SELECT DISTINCT f.id, f.storage_key, f.thumb_key
+        FROM files f
+        WHERE f.project_id = $1
+          AND (
+              f.id IN (
+                  SELECT rf.file_id FROM response_files rf
+                  WHERE rf.submission_id = $2 AND rf.project_id = $1
+              )
+              OR f.id IN (
+                  SELECT ff.file_id FROM feature_files ff
+                  JOIN geo_features gf ON gf.id = ff.feature_id
+                  WHERE gf.submission_id = $2 AND gf.project_id = $1
+              )
+          )
+        "#,
+    )
+    .bind(project_id)
+    .bind(submission_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let deleted_features: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM geo_features WHERE submission_id = $1 AND project_id = $2",
+    )
+    .bind(submission_id)
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM submissions WHERE id = $1 AND project_id = $2")
+        .bind(submission_id)
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let file_ids: Vec<Uuid> = file_rows.iter().map(|(id, _, _)| *id).collect();
+    let file_keys: Vec<(String, String)> = file_rows
+        .into_iter()
+        .map(|(_, sk, tk)| (sk, tk))
+        .collect();
+
+    if !file_ids.is_empty() {
+        sqlx::query("DELETE FROM files WHERE project_id = $1 AND id = ANY($2)")
+            .bind(project_id)
+            .bind(&file_ids)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    record_audit(
+        &mut *tx,
+        Some(user.id),
+        "submission.deleted",
+        "submission",
+        Some(submission_id),
+        json!({
+            "project_id": project_id,
+            "code": format_submission_code(seq_number),
+            "previous_status": status,
+            "deleted_features": deleted_features,
+            "deleted_files": file_ids.len()
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+    remove_stored_files(&state.config.upload_dir, &file_keys).await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "id": submission_id,
+        "deleted_features": deleted_features,
+        "deleted_files": file_ids.len()
+    })))
+}
+
+pub async fn purge_project_submissions(
+    AdminUser(admin): AdminUser,
+    State(state): State<AppState>,
+    Path(project_id): Path<Uuid>,
+    Json(payload): Json<PurgeSubmissionsRequest>,
+) -> Result<Json<Value>, AppError> {
+    if !payload.confirm {
+        return Err(AppError::unprocessable(
+            "confirmation_required",
+            "Debes confirmar explícitamente el vaciado de respuestas.",
+        ));
+    }
+    ensure_project_access(&state.pool, &admin, project_id).await?;
+
+    let mut tx = state.pool.begin().await?;
+    let lock_key = (project_id.as_u128() & 0x7FFF_FFFF_FFFF_FFFF) as i64;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(lock_key)
+        .execute(&mut *tx)
+        .await?;
+
+    let deleted_submissions: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM submissions WHERE project_id = $1")
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+    let deleted_features: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM geo_features WHERE project_id = $1")
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+    let file_keys: Vec<(String, String)> = sqlx::query_as(
+        "SELECT storage_key, thumb_key FROM files WHERE project_id = $1",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let deleted_files = file_keys.len();
+
+    sqlx::query("DELETE FROM submissions WHERE project_id = $1")
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM files WHERE project_id = $1")
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+
+    record_audit(
+        &mut *tx,
+        Some(admin.id),
+        "project.submissions_purged",
+        "project",
+        Some(project_id),
+        json!({
+            "project_id": project_id,
+            "deleted_submissions": deleted_submissions,
+            "deleted_features": deleted_features,
+            "deleted_files": deleted_files
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+    remove_stored_files(&state.config.upload_dir, &file_keys).await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "deleted_submissions": deleted_submissions,
+        "deleted_features": deleted_features,
+        "deleted_files": deleted_files
+    })))
 }
 
 fn diff_answer_keys(old_val: &Value, new_val: &Value) -> Vec<String> {

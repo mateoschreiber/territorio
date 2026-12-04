@@ -12,10 +12,13 @@
 		RefreshCw,
 		ShieldCheck,
 		Pencil,
-		MapPin
+		MapPin,
+		Trash2,
+		ExternalLink
 	} from '@lucide/svelte';
 	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
+	import ModalDialog from '$lib/components/ModalDialog.svelte';
 	import { prepareImageForUpload } from '$lib/image-upload';
 	import { submissionDisplayName } from '$lib/format';
 	import {
@@ -30,6 +33,7 @@
 	import type {
 		FormQuestion,
 		FormSchema,
+		GeoFeature,
 		SubmissionParticipationMode,
 		SubmissionStatus,
 		VoluntaryData
@@ -67,10 +71,13 @@
 	let currentStep = $state(0); // 0..sections.length-1, sections.length = resumen
 	let confirmAnonymousSwitch = $state(false);
 
-	// Admin edit state
+	// Admin edit & media viewer state
 	let adminEditOpen = $state(false);
 	let adminReason = $state('');
 	let adminTargetStatus = $state<'reviewed' | 'finalized' | 'archived'>('reviewed');
+	let linkedFeatures = $state<GeoFeature[]>([]);
+	let lightboxPhoto = $state<{ url: string; label: string } | null>(null);
+	let confirmDeleteOpen = $state(false);
 
 	let syncTimer: ReturnType<typeof setTimeout> | null = null;
 	let editVersion = 0;
@@ -161,7 +168,11 @@
 				return;
 			}
 
-			const remote = await api.submissions.get(pid, submissionId);
+			const [remote, featRes] = await Promise.all([
+				api.submissions.get(pid, submissionId),
+				api.features.list(pid, { submission_id: submissionId, limit: 200 }).catch(() => null)
+			]);
+			linkedFeatures = featRes?.features ?? [];
 			submissionCode = remote.submission.code;
 			submissionLabel = remote.submission.label;
 			labelDraft = remote.submission.label;
@@ -517,6 +528,47 @@
 		}
 	}
 
+	async function handleRemoveSurveyFile(qId: string, fileId: string) {
+		const pid = session.activeProjectId;
+		if (!pid || busy) return;
+		busy = true;
+		errorMessage = '';
+		try {
+			await api.files.remove(pid, fileId);
+			const prev = Array.isArray(answers[qId]) ? (answers[qId] as string[]) : [];
+			setAnswer(
+				qId,
+				prev.filter((id) => id !== fileId)
+			);
+			successMessage = 'Adjunto eliminado.';
+		} catch (err) {
+			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo eliminar el adjunto.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleDeleteSubmission() {
+		const pid = session.activeProjectId;
+		if (!pid || busy) return;
+		busy = true;
+		errorMessage = '';
+		try {
+			await api.submissions.remove(pid, submissionId);
+			await deleteLocalDraft(submissionId);
+			if (session.activeSubmissionId === submissionId) {
+				session.setActiveSubmission(null);
+			}
+			confirmDeleteOpen = false;
+			await goto('/encuestas', { replaceState: true });
+		} catch (err) {
+			errorMessage =
+				err instanceof ApiClientError ? err.message : 'No se pudo eliminar el relevamiento.';
+		} finally {
+			busy = false;
+		}
+	}
+
 	function isReadOnly(q: FormQuestion): boolean {
 		void q;
 		return status !== 'draft' && !adminEditOpen;
@@ -608,10 +660,22 @@
 					</button>
 				</div>
 			{:else}
-				<span class="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3 py-1 text-xs font-semibold text-brand">
-					<ShieldCheck class="h-3.5 w-3.5" aria-hidden="true" />
-					<span>Estado: {status} · rev {serverRevision}</span>
-				</span>
+				<div class="flex items-center gap-2">
+					<span class="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3 py-1 text-xs font-semibold text-brand">
+						<ShieldCheck class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>Estado: {status} · rev {serverRevision}</span>
+					</span>
+					{#if session.isAdmin}
+						<button
+							type="button"
+							onclick={() => (confirmDeleteOpen = true)}
+							aria-label="Eliminar relevamiento"
+							class="touch-target inline-flex items-center justify-center rounded-lg border border-border bg-surface px-2.5 text-danger hover:bg-danger-soft"
+						>
+							<Trash2 class="h-4 w-4" aria-hidden="true" />
+						</button>
+					{/if}
+				</div>
 			{/if}
 		</div>
 
@@ -1021,20 +1085,36 @@
 									{/if}
 									{#if attachedIds.length > 0}
 										<div class="flex flex-wrap gap-2">
-											{#each attachedIds as fid (fid)}
-												<a
-													href="/api/v1/files/{fid}"
-													target="_blank"
-													rel="noopener noreferrer"
-													class="block h-16 w-16 overflow-hidden rounded-lg border border-border"
-												>
-													<img
-														src="/api/v1/files/{fid}?variant=thumb"
-														alt="Adjunto de encuesta"
-														loading="lazy"
-														class="h-full w-full object-cover"
-													/>
-												</a>
+											{#each attachedIds as fid, idx (fid)}
+												<div class="group relative h-20 w-20 overflow-hidden rounded-lg border border-border bg-canvas">
+													<button
+														type="button"
+														onclick={() =>
+															(lightboxPhoto = {
+																url: `/api/v1/files/${fid}`,
+																label: `${q.label} · Foto ${idx + 1}`
+															})}
+														class="block h-full w-full"
+													>
+														<img
+															src="/api/v1/files/{fid}?variant=thumb"
+															alt="Adjunto de encuesta {idx + 1}"
+															loading="lazy"
+															class="h-full w-full object-cover transition group-hover:scale-105"
+														/>
+													</button>
+													{#if !isReadOnly(q)}
+														<button
+															type="button"
+															disabled={busy}
+															onclick={() => handleRemoveSurveyFile(q.id, fid)}
+															aria-label="Eliminar adjunto {idx + 1}"
+															class="absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded bg-ink/80 text-white hover:bg-danger"
+														>
+															<Trash2 class="h-3 w-3" aria-hidden="true" />
+														</button>
+													{/if}
+												</div>
 											{/each}
 										</div>
 									{/if}
@@ -1175,13 +1255,41 @@
 									</button>
 								{/if}
 							</div>
-							<dl class="mt-2 space-y-1.5 text-xs">
+							<dl class="mt-2 space-y-2 text-xs">
 								{#each sec.questions as q (q.id)}
 									{#if isQuestionVisible(q, answers)}
 										<div>
 											<dt class="font-medium text-ink-muted">{q.label}:</dt>
-											<dd class="text-ink">
-												{formatAnswer(q, answers)}
+											<dd class="mt-0.5 text-ink">
+												{#if q.question_type === 'file'}
+													{@const fileIds = Array.isArray(answers[q.id]) ? (answers[q.id] as string[]) : []}
+													{#if fileIds.length === 0}
+														<span>—</span>
+													{:else}
+														<div class="mt-1.5 flex flex-wrap gap-2">
+															{#each fileIds as fid, idx (fid)}
+																<button
+																	type="button"
+																	onclick={() =>
+																		(lightboxPhoto = {
+																			url: `/api/v1/files/${fid}`,
+																			label: `${q.label} · Foto ${idx + 1}`
+																		})}
+																	class="group block h-20 w-20 overflow-hidden rounded-lg border border-border bg-surface"
+																>
+																	<img
+																		src="/api/v1/files/{fid}?variant=thumb"
+																		alt="Adjunto {idx + 1}"
+																		loading="lazy"
+																		class="h-full w-full object-cover transition group-hover:scale-105"
+																	/>
+																</button>
+															{/each}
+														</div>
+													{/if}
+												{:else}
+													{formatAnswer(q, answers)}
+												{/if}
 											</dd>
 										</div>
 									{/if}
@@ -1190,6 +1298,62 @@
 						</div>
 					{/each}
 				</div>
+
+				{#if linkedFeatures.length > 0}
+					<div class="space-y-3 border-t border-border pt-4">
+						<div class="flex items-center justify-between gap-2">
+							<h3 class="text-xs font-semibold text-ink uppercase">
+								Puntos y fotografías en mapa ({linkedFeatures.length})
+							</h3>
+							<a
+								href="/mapa?submission={encodeURIComponent(submissionId)}"
+								class="text-xs font-semibold text-brand hover:underline"
+							>
+								Ver en mapa
+							</a>
+						</div>
+						<div class="grid gap-3 sm:grid-cols-2">
+							{#each linkedFeatures as feat (feat.id)}
+								<article class="rounded-lg border border-border bg-canvas p-3 text-xs">
+									<div class="flex items-center gap-2">
+										<span
+											class="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+											style="background-color: {feat.properties.category_snapshot?.color ?? '#1F5C45'}"
+										></span>
+										<span class="font-semibold text-ink">
+											{feat.properties.category_snapshot?.label ?? 'Punto'}
+										</span>
+									</div>
+									<p class="mt-1 text-ink-muted">
+										{feat.properties.comment || 'Sin comentario registrado.'}
+									</p>
+									{#if feat.properties.photos.length > 0}
+										<div class="mt-2 flex flex-wrap gap-2">
+											{#each feat.properties.photos as photo, idx (photo.id)}
+												<button
+													type="button"
+													onclick={() =>
+														(lightboxPhoto = {
+															url: photo.url,
+															label: `${feat.properties.category_snapshot?.label ?? 'Punto'} · Foto ${idx + 1}`
+														})}
+													class="group block h-20 w-20 overflow-hidden rounded-lg border border-border bg-surface"
+												>
+													<img
+														src={photo.thumb_url}
+														alt="Foto de punto {idx + 1}"
+														loading="lazy"
+														class="h-full w-full object-cover transition group-hover:scale-105"
+													/>
+												</button>
+											{/each}
+										</div>
+									{/if}
+								</article>
+							{/each}
+						</div>
+					</div>
+				{/if}
 			</section>
 		{/if}
 
@@ -1227,4 +1391,62 @@
 			{/if}
 		</footer>
 	</div>
+
+	<ModalDialog
+		open={lightboxPhoto !== null}
+		title={lightboxPhoto?.label ?? 'Fotografía adjunta'}
+		size="xl"
+		onclose={() => (lightboxPhoto = null)}
+	>
+		{#if lightboxPhoto}
+			<div class="space-y-3">
+				<img
+					src={lightboxPhoto.url}
+					alt={lightboxPhoto.label}
+					class="mx-auto max-h-[72dvh] w-auto rounded-xl object-contain"
+				/>
+				<div class="flex justify-end">
+					<a
+						href={lightboxPhoto.url}
+						target="_blank"
+						rel="noopener noreferrer"
+						class="touch-target inline-flex items-center gap-1.5 rounded-xl border border-border bg-canvas px-4 text-xs font-semibold text-ink hover:bg-surface-subtle"
+					>
+						<ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>Abrir imagen original</span>
+					</a>
+				</div>
+			</div>
+		{/if}
+	</ModalDialog>
+
+	<ModalDialog
+		bind:open={confirmDeleteOpen}
+		title="¿Eliminar relevamiento?"
+		subtitle={submissionCode ? submissionDisplayName(submissionCode, submissionLabel) : undefined}
+		size="sm"
+	>
+		<div class="space-y-4 text-sm text-ink-muted">
+			<p>
+				Se eliminarán sus respuestas, {featureCount} {featureCount === 1 ? 'punto' : 'puntos'} en el mapa y todas las fotografías asociadas. Esta acción no se puede deshacer.
+			</p>
+			<div class="flex justify-end gap-2">
+				<button
+					type="button"
+					onclick={() => (confirmDeleteOpen = false)}
+					class="touch-target rounded-xl border border-border bg-canvas px-4 text-xs font-semibold text-ink"
+				>
+					Conservar
+				</button>
+				<button
+					type="button"
+					disabled={busy}
+					onclick={handleDeleteSubmission}
+					class="touch-target rounded-xl bg-danger px-4 text-xs font-semibold text-white hover:bg-danger-hover disabled:opacity-60"
+				>
+					{busy ? 'Eliminando…' : 'Eliminar relevamiento'}
+				</button>
+			</div>
+		</div>
+	</ModalDialog>
 {/if}

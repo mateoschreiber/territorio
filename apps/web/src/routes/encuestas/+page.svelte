@@ -18,9 +18,11 @@
 	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
 	import ExportModal from '$lib/components/ExportModal.svelte';
+	import ModalDialog from '$lib/components/ModalDialog.svelte';
 	import StartSubmissionModal from '$lib/components/StartSubmissionModal.svelte';
 	import { formatDate, submissionDisplayName } from '$lib/format';
 	import {
+		clearProjectLocalDrafts,
 		deleteLocalDraft,
 		listLocalDrafts,
 		markDraftSynced,
@@ -59,6 +61,9 @@
 	let showPreview = $state(false);
 	let confirmPublish = $state(false);
 	let confirmDiscardDraftId = $state<string | null>(null);
+	let deleteTargetSub = $state<SubmissionListItemDto | null>(null);
+	let purgeModalOpen = $state(false);
+	let purgeConfirmText = $state('');
 	let exportOpen = $state(false);
 	let startModalOpen = $state(false);
 
@@ -140,6 +145,55 @@
 		confirmDiscardDraftId = null;
 		if (session.activeProjectId && session.user) {
 			localDrafts = await listLocalDrafts(session.user.id, session.activeProjectId);
+		}
+	}
+
+	async function handleDeleteSubmission() {
+		const pid = session.activeProjectId;
+		if (!pid || !deleteTargetSub || busy) return;
+		busy = true;
+		errorMessage = '';
+		successMessage = '';
+		try {
+			const target = deleteTargetSub;
+			await api.submissions.remove(pid, target.id);
+			await deleteLocalDraft(target.id);
+			if (session.activeSubmissionId === target.id) {
+				session.setActiveSubmission(null);
+			}
+			deleteTargetSub = null;
+			successMessage = `${submissionDisplayName(target.code, target.label)} eliminado.`;
+			await loadAll(pid);
+		} catch (err) {
+			errorMessage =
+				err instanceof ApiClientError ? err.message : 'No se pudo eliminar el relevamiento.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handlePurgeSubmissions(event: SubmitEvent) {
+		event.preventDefault();
+		const pid = session.activeProjectId;
+		if (!pid || purgeConfirmText.trim().toUpperCase() !== 'BORRAR' || busy) return;
+		busy = true;
+		errorMessage = '';
+		successMessage = '';
+		try {
+			const res = await api.submissions.purge(pid);
+			if (session.user) {
+				await clearProjectLocalDrafts(session.user.id, pid);
+			}
+			session.setActiveSubmission(null);
+			purgeModalOpen = false;
+			purgeConfirmText = '';
+			successMessage = `Se vaciaron ${res.deleted_submissions} relevamiento(s), ${res.deleted_features} punto(s) y ${res.deleted_files} archivo(s). Tus formularios y categorías siguen intactos.`;
+			await loadAll(pid);
+		} catch (err) {
+			errorMessage =
+				err instanceof ApiClientError ? err.message : 'No se pudieron vaciar las respuestas.';
+		} finally {
+			busy = false;
 		}
 	}
 
@@ -632,7 +686,20 @@
 					<h2 class="text-sm font-semibold tracking-wide text-ink-muted uppercase">
 						Registros del proyecto en servidor
 					</h2>
-					<div class="flex flex-wrap gap-1.5">
+					<div class="flex flex-wrap items-center gap-1.5">
+						{#if session.isAdmin && (submissions.length > 0 || localDrafts.length > 0)}
+							<button
+								type="button"
+								onclick={() => {
+									purgeConfirmText = '';
+									purgeModalOpen = true;
+								}}
+								class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-danger-border bg-danger-soft px-3 text-xs font-semibold text-danger hover:bg-danger hover:text-white"
+							>
+								<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+								<span>Vaciar respuestas</span>
+							</button>
+						{/if}
 						{#each [
 							{ val: '', label: 'Todos' },
 							{ val: 'draft', label: 'Borradores' },
@@ -710,6 +777,16 @@
 											<ClipboardList class="h-3.5 w-3.5" aria-hidden="true" />
 											<span>{sub.status === 'draft' ? 'Abrir borrador' : 'Ver detalle'}</span>
 										</a>
+										{#if session.isAdmin || (sub.status === 'draft' && sub.facilitator_id === session.user?.id)}
+											<button
+												type="button"
+												onclick={() => (deleteTargetSub = sub)}
+												aria-label="Eliminar {submissionDisplayName(sub.code, sub.label)}"
+												class="touch-target inline-flex items-center justify-center rounded-lg border border-border bg-canvas px-2.5 text-danger hover:bg-danger-soft"
+											>
+												<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+											</button>
+										{/if}
 									</div>
 								</div>
 							</article>
@@ -1170,4 +1247,82 @@
 		publishedFormVersionId={selectedFormIdForNew || null}
 		participationMode={session.activeProject.config?.participation_mode ?? 'both'}
 	/>
+
+	<ModalDialog
+		open={deleteTargetSub !== null}
+		title="¿Eliminar relevamiento?"
+		subtitle={deleteTargetSub ? submissionDisplayName(deleteTargetSub.code, deleteTargetSub.label) : undefined}
+		size="sm"
+		onclose={() => (deleteTargetSub = null)}
+	>
+		{#if deleteTargetSub}
+			<div class="space-y-4 text-sm text-ink-muted">
+				<p>
+					Se borrarán sus respuestas, {deleteTargetSub.feature_count}{' '}
+					{deleteTargetSub.feature_count === 1 ? 'punto' : 'puntos'} en el mapa y las fotografías asociadas. Esta acción no se puede deshacer.
+				</p>
+				<div class="flex justify-end gap-2">
+					<button
+						type="button"
+						onclick={() => (deleteTargetSub = null)}
+						class="touch-target rounded-xl border border-border bg-canvas px-4 text-xs font-semibold text-ink"
+					>
+						Conservar
+					</button>
+					<button
+						type="button"
+						disabled={busy}
+						onclick={handleDeleteSubmission}
+						class="touch-target rounded-xl bg-danger px-4 text-xs font-semibold text-white hover:bg-danger-hover disabled:opacity-60"
+					>
+						{busy ? 'Eliminando…' : 'Eliminar relevamiento'}
+					</button>
+				</div>
+			</div>
+		{/if}
+	</ModalDialog>
+
+	{#if session.isAdmin}
+		<ModalDialog
+			bind:open={purgeModalOpen}
+			title="Vaciar todas las respuestas"
+			subtitle={session.activeProject.name}
+			size="sm"
+		>
+			<form onsubmit={handlePurgeSubmissions} class="space-y-4 text-sm">
+				<div class="rounded-xl border border-danger-border bg-danger-soft p-3 text-xs text-danger">
+					Se eliminarán <strong>todos los relevamientos, puntos del mapa y fotos</strong> de este proyecto. Tu formulario y categorías del mapa permanecerán intactos.
+				</div>
+				<div>
+					<label for="purge-confirm-input" class="mb-1.5 block text-xs font-semibold text-ink">
+						Escribe <strong>BORRAR</strong> para confirmar:
+					</label>
+					<input
+						id="purge-confirm-input"
+						type="text"
+						bind:value={purgeConfirmText}
+						autocomplete="off"
+						placeholder="BORRAR"
+						class="touch-target w-full rounded-xl border border-border bg-canvas px-3 text-sm text-ink"
+					/>
+				</div>
+				<div class="flex justify-end gap-2">
+					<button
+						type="button"
+						onclick={() => (purgeModalOpen = false)}
+						class="touch-target rounded-xl border border-border bg-canvas px-4 text-xs font-semibold text-ink"
+					>
+						Cancelar
+					</button>
+					<button
+						type="submit"
+						disabled={busy || purgeConfirmText.trim().toUpperCase() !== 'BORRAR'}
+						class="touch-target rounded-xl bg-danger px-4 text-xs font-semibold text-white hover:bg-danger-hover disabled:opacity-45"
+					>
+						{busy ? 'Vaciando…' : 'Vaciar todas las respuestas'}
+					</button>
+				</div>
+			</form>
+		</ModalDialog>
+	{/if}
 {/if}

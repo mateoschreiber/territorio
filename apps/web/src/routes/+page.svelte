@@ -2,16 +2,13 @@
 	import { goto } from '$app/navigation';
 	import {
 		ClipboardList,
-		MapPin,
 		Plus,
 		ArrowRight,
 		FolderKanban,
-		Clock,
-		Download
+		Clock
 	} from '@lucide/svelte';
 	import { api, ApiClientError } from '$lib/api';
 	import { session } from '$lib/session.svelte';
-	import ExportModal from '$lib/components/ExportModal.svelte';
 	import StartSubmissionModal from '$lib/components/StartSubmissionModal.svelte';
 	import { listLocalDrafts, syncStateLabel, type LocalSubmissionDraft } from '$lib/drafts';
 	import {
@@ -31,7 +28,6 @@
 	let loading = $state(false);
 	let errorMessage = $state('');
 	let lastLoadedPid: string | null = null;
-	let exportOpen = $state(false);
 	let startModalOpen = $state(false);
 
 	$effect(() => {
@@ -135,27 +131,6 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2.5">
-				{#if session.isAdmin}
-					<button
-						type="button"
-						onclick={() => (exportOpen = true)}
-						class="touch-target inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-4 text-sm font-semibold text-ink shadow-(--shadow-xs) transition hover:bg-surface-subtle"
-					>
-						<Download class="h-4 w-4 text-brand" aria-hidden="true" />
-						<span>Exportar</span>
-					</button>
-				{/if}
-
-				{#if participationMode !== 'survey_only'}
-					<a
-						href="/mapa"
-						class="touch-target inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-4 text-sm font-semibold text-ink shadow-(--shadow-xs) transition hover:bg-surface-subtle"
-					>
-						<MapPin class="h-4 w-4 text-brand" aria-hidden="true" />
-						<span>Abrir mapa</span>
-					</a>
-				{/if}
-
 				{#if session.activeProject.status !== 'archived' && (summary?.published_form || participationMode !== 'survey_only')}
 					<button
 						type="button"
@@ -349,14 +324,6 @@
 				</div>
 			{/if}
 		</section>
-
-		{#if session.isAdmin}
-			<ExportModal
-				bind:open={exportOpen}
-				projectId={session.activeProject.id}
-				projectName={session.activeProject.name}
-			/>
-		{/if}
 
 		<StartSubmissionModal
 			bind:open={startModalOpen}
