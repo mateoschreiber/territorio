@@ -36,8 +36,8 @@
 
 	function handleClose() {
 		if (dialogEl) dialogEl.returnValue = '';
-		if (open) open = false;
 		onclose?.();
+		if (open) open = false;
 	}
 
 	function isOutside(e: PointerEvent, el: HTMLDialogElement): boolean {
@@ -62,12 +62,12 @@
 		variant === 'sheet'
 			? 'w-full max-w-full sm:max-w-2xl'
 			: size === 'sm'
-				? 'w-[min(420px,calc(100vw-2rem))]'
+				? 'max-w-none w-[min(420px,calc(100vw-2rem))]'
 				: size === 'lg'
-					? 'w-[min(720px,calc(100vw-2rem))]'
+					? 'max-w-none w-[min(720px,calc(100vw-2rem))]'
 					: size === 'xl'
-						? 'w-[min(960px,calc(100vw-2rem))]'
-						: 'w-[min(540px,calc(100vw-2rem))]'
+						? 'max-w-none w-[min(960px,calc(100vw-2rem))]'
+						: 'max-w-none w-[min(540px,calc(100vw-2rem))]'
 	);
 
 	const positionClass = $derived(

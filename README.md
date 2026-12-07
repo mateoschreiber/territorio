@@ -32,8 +32,8 @@ flowchart LR
 | **Backend** | Rust estable + Axum 0.8 + Tokio + SQLx 0.8 | Binario único modular (`territorio-api`), migraciones SQL, Argon2id, procesamiento de imagen (`image` 0.25), `rust_xlsxwriter` y `ogr2ogr` (GDAL) para GeoPackage. |
 | **Base de datos** | PostgreSQL 17 + PostGIS 3.5 | Geometrías `Point` EPSG:4326 con índice GiST, `JSONB` para formularios/respuestas y auditoría inmutable. |
 | **Frontend** | SvelteKit + Svelte 5 + TypeScript + Tailwind CSS v4 | SPA estático (`adapter-static`), sin runtime de Node en producción. |
-| **Mapa y offline** | MapLibre GL JS + Dexie (IndexedDB) + Service Worker | Carga diferida de mapa vectorial/raster en `/mapa` y borradores locales recuperables. |
-| **Proxy y TLS** | Caddy 2.9 Alpine | Servicio de archivos estáticos, cabeceras de seguridad (`CSP`, `X-Frame-Options`), reverse proxy y HTTPS automático. |
+| **Mapa y offline** | MapLibre GL JS + Dexie (IndexedDB) + Service Worker (`v4`) | Carga diferida de mapa vectorial/raster en `/mapa`, borradores locales recuperables y shell SPA sin caché heurística. |
+| **Proxy y TLS** | Caddy 2.9 Alpine | Servicio de archivos estáticos (`no-cache` en rutas SPA, `immutable` en `/_app/immutable/*`), cabeceras de seguridad (`CSP`, `X-Frame-Options`), reverse proxy y HTTPS automático. |
 
 ---
 

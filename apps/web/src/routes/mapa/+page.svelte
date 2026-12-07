@@ -493,6 +493,15 @@
 			if (match) openFeatureDetail(match);
 		});
 
+		map.on('click', (e) => {
+			if (placingPin || panelMode === 'capture' || !selectedFeature) return;
+			const layers = ['clusters', 'unclustered-point'].filter((id) => Boolean(map.getLayer(id)));
+			const hits = layers.length > 0 ? map.queryRenderedFeatures(e.point, { layers }) : [];
+			if (hits.length === 0) {
+				closeInspector();
+			}
+		});
+
 		for (const layerId of ['clusters', 'unclustered-point']) {
 			map.on('mouseenter', layerId, () => {
 				map.getCanvas().style.cursor = 'pointer';
@@ -1415,7 +1424,7 @@
 			</div>
 
 			<!-- Bottom-Right Navigation Controls & Primary FAB -->
-			{#if panelMode === 'none'}
+			{#if !isDesktop || panelMode === 'none'}
 				<div class="pointer-events-auto absolute right-3 bottom-9 z-20 flex flex-col items-end gap-2 sm:right-4 sm:bottom-10">
 					<div class="hidden flex-col overflow-hidden rounded-xl border border-border bg-surface/94 shadow-(--shadow-sm) backdrop-blur-md lg:flex">
 						<button
@@ -1540,7 +1549,12 @@
 	<!-- Mobile Sheet (<dialog>) for Capture or Detail -->
 	{#if !isDesktop}
 		<ModalDialog
-			open={panelMode !== 'none'}
+			bind:open={
+				() => panelMode !== 'none',
+				(v) => {
+					if (!v) closeInspector();
+				}
+			}
 			variant="sheet"
 			title={panelMode === 'capture'
 				? editingMode === 'create'
@@ -1549,7 +1563,6 @@
 						? 'Corregir punto (Admin)'
 						: 'Editar punto'
 				: (selectedFeature?.properties.category_snapshot?.label ?? 'Detalle del punto')}
-			onclose={closeInspector}
 		>
 			{#if panelMode === 'capture'}
 				{@render captureFormContent()}
@@ -1870,6 +1883,21 @@
 			subtitle="{activeSubmissionFeatureCount} {activeSubmissionFeatureCount === 1 ? 'punto vinculado' : 'puntos vinculados'}"
 		>
 			<div class="space-y-3">
+				{#if session.activeProject.config?.participation_mode !== 'survey_only'}
+					<button
+						type="button"
+						onclick={() => {
+							const id = activeSubmission?.id;
+							activeSubSheetOpen = false;
+							if (id) beginPinPlacementForSubmission(id);
+						}}
+						class="touch-target flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-hover"
+					>
+						<Plus class="h-4 w-4" aria-hidden="true" />
+						<span>Agregar punto</span>
+					</button>
+				{/if}
+
 				{#if session.activeProject.config?.participation_mode !== 'map_only'}
 					<a
 						href={`/encuestas/relevamiento?id=${encodeURIComponent(activeSubmission.id)}`}

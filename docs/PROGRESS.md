@@ -152,13 +152,19 @@
 ## Registro de cierre — Endurecimiento Safari iOS, flujo móvil y hallazgos de review (2026-12-07)
 
 ### Archivos actualizados
+- Infraestructura y PWA: `infrastructure/caddy/Caddyfile`, `apps/web/static/sw.js` (`territorio-shell-v4`), `apps/web/src/routes/+layout.svelte`.
 - Frontend (`apps/web/src/`): `lib/{session.svelte,image-upload}.ts`, `lib/components/ModalDialog.svelte`, `routes/{+layout,mapa/+page,encuestas/+page,encuestas/relevamiento/+page,proyectos/+page,cuentas/+page}.svelte`.
 - Backend (`backend/src/`): `main.rs`, `modules/{submissions,map,files,projects,exports}.rs`.
-- Scripts y documentación: `scripts/{backup.ps1,restore.ps1,backup.sh,restore.sh,smoke.ps1}`, `CHANGELOG.md`, `docs/PROGRESS.md`.
+- Scripts y documentación: `scripts/{backup.ps1,restore.ps1,backup.sh,restore.sh,smoke.ps1}`, `README.md`, `CHANGELOG.md`, `docs/PROGRESS.md`.
 
 ### Comandos ejecutados y resultados reales
 1. `npm --prefix apps/web run check` -> `svelte-check found 0 errors and 0 warnings`.
 2. `npm --prefix apps/web run build` -> build estático generado en `apps/web/build` (`✔ done`).
 3. `docker run --rm -v "${PWD}:/repo" -w /repo/backend rust:1.100-bookworm bash -c "cargo test --locked"` -> compilación limpia; `test result: ok. 8 passed; 0 failed` (incluye verificación de rotación EXIF `Orientation=6` y números negativos en `sanitize_csv_cell`).
-4. `docker compose up --build -d` (preservando volúmenes `pgdata` y `uploads`) -> imágenes `territorio-api` y `territorio-web` reconstruidas; `territorio-db-1` (`Healthy`), `territorio-api-1` (`Healthy`) y `territorio-web-1` (`Started`).
-5. `docker compose exec -T api curl -fsS http://127.0.0.1:3000/api/v1/ready` -> `{"status":"ready","database":"ok","postgis":"3.5 USE_GEOS=1 USE_PROJ=1 USE_STATS=1","uploads_dir":"ok"}`.
+4. `docker compose up --build -d web` (preservando volúmenes `pgdata`, `uploads` y `api`) -> imagen `territorio-web` reconstruida; `territorio-db-1` (`Healthy`), `territorio-api-1` (`Healthy`) y `territorio-web-1` (`Started`).
+5. Verificación HTTP contra `http://localhost:8080`:
+   - `GET /` -> `Cache-Control: no-cache, no-store, must-revalidate`
+   - `GET /mapa` -> `Cache-Control: no-cache, no-store, must-revalidate`
+   - `GET /sw.js` -> `Cache-Control: no-cache, no-store, must-revalidate` (`territorio-shell-v4`)
+   - `GET /_app/immutable/entry/start.D4IE3sUc.js` -> `Cache-Control: public, max-age=31536000, immutable`
+   - `GET /api/v1/ready` -> `200` (`{"status":"ready","database":"ok","postgis":"3.5 USE_GEOS=1 USE_PROJ=1 USE_STATS=1","uploads_dir":"ok"}`).
