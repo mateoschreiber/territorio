@@ -146,3 +146,19 @@
 2. `docker run --rm -v "${PWD}:/repo" -w /repo/backend rust:1.100-bookworm bash -c "cargo test --locked"` -> compilación sin advertencias; `test result: ok. 8 passed; 0 failed`.
 3. `docker compose up --build -d` (preservando `territorio_pgdata`) -> imágenes `territorio-api` y `territorio-web` reconstruidas; `db`, `api` (`Healthy`) y `web` operativos.
 4. Verificación HTTP contra `http://localhost:8080`: `/api/v1/health` -> `200`, `/api/v1/ready` -> `200` (PostGIS 3.5), `GET /mapa` -> `200`, `POST .../submissions/purge` sin sesión -> `401`, `DELETE .../submissions/{id}` sin sesión -> `401`.
+
+---
+
+## Registro de cierre — Endurecimiento Safari iOS, flujo móvil y hallazgos de review (2026-12-07)
+
+### Archivos actualizados
+- Frontend (`apps/web/src/`): `lib/{session.svelte,image-upload}.ts`, `lib/components/ModalDialog.svelte`, `routes/{+layout,mapa/+page,encuestas/+page,encuestas/relevamiento/+page,proyectos/+page,cuentas/+page}.svelte`.
+- Backend (`backend/src/`): `main.rs`, `modules/{submissions,map,files,projects,exports}.rs`.
+- Scripts y documentación: `scripts/{backup.ps1,restore.ps1,backup.sh,restore.sh,smoke.ps1}`, `CHANGELOG.md`, `docs/PROGRESS.md`.
+
+### Comandos ejecutados y resultados reales
+1. `npm --prefix apps/web run check` -> `svelte-check found 0 errors and 0 warnings`.
+2. `npm --prefix apps/web run build` -> build estático generado en `apps/web/build` (`✔ done`).
+3. `docker run --rm -v "${PWD}:/repo" -w /repo/backend rust:1.100-bookworm bash -c "cargo test --locked"` -> compilación limpia; `test result: ok. 8 passed; 0 failed` (incluye verificación de rotación EXIF `Orientation=6` y números negativos en `sanitize_csv_cell`).
+4. `docker compose up --build -d` (preservando volúmenes `pgdata` y `uploads`) -> imágenes `territorio-api` y `territorio-web` reconstruidas; `territorio-db-1` (`Healthy`), `territorio-api-1` (`Healthy`) y `territorio-web-1` (`Started`).
+5. `docker compose exec -T api curl -fsS http://127.0.0.1:3000/api/v1/ready` -> `{"status":"ready","database":"ok","postgis":"3.5 USE_GEOS=1 USE_PROJ=1 USE_STATS=1","uploads_dir":"ok"}`.

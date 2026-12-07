@@ -34,15 +34,21 @@ struct ExportSubmissionRow {
     status: String,
     participation_mode: String,
     facilitator_name: String,
+    form_version_id: Option<Uuid>,
     form_title: Option<String>,
     version_number: Option<i32>,
     started: Option<bool>,
     answers: Option<Value>,
-    schema_json: Option<Value>,
     feature_count: i64,
     finalized_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+}
+
+#[derive(FromRow)]
+struct FormSchemaRow {
+    id: Uuid,
+    schema_json: Value,
 }
 
 #[derive(FromRow)]
@@ -74,6 +80,10 @@ impl Drop for TempDirGuard {
 }
 
 pub fn sanitize_csv_cell(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() && trimmed.parse::<f64>().is_ok() {
+        return raw.to_string();
+    }
     let starts_formula = raw.starts_with(['=', '+', '-', '@', '\t', '\r'])
         || raw.trim_start().starts_with(['=', '+', '-', '@']);
     if starts_formula {
@@ -92,8 +102,12 @@ fn escape_csv_field(raw: &str) -> String {
     }
 }
 
-fn csv_text_cell(raw: &str) -> String {
-    escape_csv_field(&sanitize_csv_cell(raw))
+fn csv_text_cell(raw: &str, neutralize_formulas: bool) -> String {
+    if neutralize_formulas {
+        escape_csv_field(&sanitize_csv_cell(raw))
+    } else {
+        escape_csv_field(raw)
+    }
 }
 
 fn csv_raw_cell(raw: &str) -> String {
@@ -142,8 +156,8 @@ async fn load_export_submissions(
     pool: &sqlx::PgPool,
     project_id: Uuid,
     include_drafts: bool,
-) -> Result<Vec<ExportSubmissionRow>, AppError> {
-    sqlx::query_as::<_, ExportSubmissionRow>(
+) -> Result<(Vec<ExportSubmissionRow>, HashMap<Uuid, FormSchema>), AppError> {
+    let rows = sqlx::query_as::<_, ExportSubmissionRow>(
         r#"
         SELECT
             s.id,
@@ -152,12 +166,12 @@ async fn load_export_submissions(
             s.status,
             s.participation_mode,
             u.display_name AS facilitator_name,
+            sr.form_version_id,
             f.title AS form_title,
             fv.version_number,
             sr.started,
             sr.answers,
-            fv.schema_json,
-            (SELECT COUNT(*)::bigint FROM geo_features gf WHERE gf.submission_id = s.id AND gf.project_id = s.project_id) AS feature_count,
+            COALESCE(fc.cnt, 0)::bigint AS feature_count,
             s.finalized_at,
             s.created_at,
             s.updated_at
@@ -166,6 +180,12 @@ async fn load_export_submissions(
         LEFT JOIN survey_responses sr ON sr.submission_id = s.id
         LEFT JOIN form_versions fv ON fv.id = sr.form_version_id
         LEFT JOIN forms f ON f.id = fv.form_id
+        LEFT JOIN (
+            SELECT submission_id, COUNT(*) AS cnt
+            FROM geo_features
+            WHERE project_id = $1
+            GROUP BY submission_id
+        ) fc ON fc.submission_id = s.id
         WHERE s.project_id = $1
           AND (
               ($2 AND s.status <> 'archived')
@@ -177,8 +197,30 @@ async fn load_export_submissions(
     .bind(project_id)
     .bind(include_drafts)
     .fetch_all(pool)
-    .await
-    .map_err(AppError::from)
+    .await?;
+
+    let mut version_ids: Vec<Uuid> = rows.iter().filter_map(|r| r.form_version_id).collect();
+    version_ids.sort_unstable();
+    version_ids.dedup();
+
+    let mut schemas = HashMap::new();
+    if !version_ids.is_empty() {
+        let schema_rows = sqlx::query_as::<_, FormSchemaRow>(
+            "SELECT id, schema_json FROM form_versions WHERE project_id = $1 AND id = ANY($2)",
+        )
+        .bind(project_id)
+        .bind(&version_ids)
+        .fetch_all(pool)
+        .await?;
+
+        for sr in schema_rows {
+            if let Ok(parsed) = serde_json::from_value::<FormSchema>(sr.schema_json) {
+                schemas.insert(sr.id, parsed);
+            }
+        }
+    }
+
+    Ok((rows, schemas))
 }
 
 async fn load_export_features(
@@ -201,7 +243,7 @@ async fn load_export_features(
             gf.capture_method,
             gf.accuracy_m,
             gf.comment,
-            (SELECT COUNT(*)::bigint FROM feature_files ff WHERE ff.feature_id = gf.id) AS photo_count,
+            COALESCE(ff.cnt, 0)::bigint AS photo_count,
             u.display_name AS facilitator_name,
             gf.created_at,
             gf.updated_at
@@ -209,6 +251,12 @@ async fn load_export_features(
         JOIN submissions s ON s.id = gf.submission_id AND s.project_id = gf.project_id
         JOIN marker_types mt ON mt.id = gf.marker_type_id
         JOIN users u ON u.id = s.facilitator_id
+        LEFT JOIN (
+            SELECT feature_id, COUNT(*) AS cnt
+            FROM feature_files
+            WHERE project_id = $1
+            GROUP BY feature_id
+        ) ff ON ff.feature_id = gf.id
         WHERE gf.project_id = $1
           AND (
               ($2 AND s.status <> 'archived')
@@ -226,31 +274,38 @@ async fn load_export_features(
 
 fn collect_question_columns(
     rows: &[ExportSubmissionRow],
-) -> (Vec<(String, String)>, HashMap<Uuid, HashMap<String, FormQuestion>>) {
+    schemas: &HashMap<Uuid, FormSchema>,
+) -> (
+    Vec<(String, String)>,
+    HashMap<Uuid, HashMap<String, FormQuestion>>,
+) {
     let mut columns: Vec<(String, String)> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
-    let mut schemas_by_sub: HashMap<Uuid, HashMap<String, FormQuestion>> = HashMap::new();
+    let mut q_maps_by_version: HashMap<Uuid, HashMap<String, FormQuestion>> = HashMap::new();
 
     for row in rows {
-        let Some(schema_val) = &row.schema_json else {
+        let Some(fv_id) = row.form_version_id else {
             continue;
         };
-        let Ok(schema) = serde_json::from_value::<FormSchema>(schema_val.clone()) else {
+        if q_maps_by_version.contains_key(&fv_id) {
+            continue;
+        }
+        let Some(schema) = schemas.get(&fv_id) else {
             continue;
         };
         let mut q_map = HashMap::new();
-        for sec in schema.sections {
-            for q in sec.questions {
+        for sec in &schema.sections {
+            for q in &sec.questions {
                 if seen_ids.insert(q.id.clone()) {
                     let header = format!("{} [{}]", q.label.trim(), q.id);
                     columns.push((q.id.clone(), header));
                 }
-                q_map.insert(q.id.clone(), q);
+                q_map.insert(q.id.clone(), q.clone());
             }
         }
-        schemas_by_sub.insert(row.id, q_map);
+        q_maps_by_version.insert(fv_id, q_map);
     }
-    (columns, schemas_by_sub)
+    (columns, q_maps_by_version)
 }
 
 fn format_answer_cell(q: &FormQuestion, answers: &serde_json::Map<String, Value>) -> String {
@@ -357,8 +412,13 @@ fn build_geojson_value(features: &[ExportFeatureRow]) -> Value {
     })
 }
 
-fn build_submissions_csv(rows: &[ExportSubmissionRow], include_bom: bool) -> String {
-    let (q_cols, schemas_by_sub) = collect_question_columns(rows);
+fn build_submissions_csv(
+    rows: &[ExportSubmissionRow],
+    schemas: &HashMap<Uuid, FormSchema>,
+    include_bom: bool,
+    neutralize_formulas: bool,
+) -> String {
+    let (q_cols, q_maps_by_version) = collect_question_columns(rows, schemas);
     let mut out = String::new();
     if include_bom {
         out.push('\u{FEFF}');
@@ -384,7 +444,7 @@ fn build_submissions_csv(rows: &[ExportSubmissionRow], include_bom: bool) -> Str
     .collect();
 
     for (_, label) in &q_cols {
-        headers.push(csv_text_cell(label));
+        headers.push(csv_text_cell(label, neutralize_formulas));
     }
     out.push_str(&headers.join(","));
     out.push_str("\r\n");
@@ -392,28 +452,26 @@ fn build_submissions_csv(rows: &[ExportSubmissionRow], include_bom: bool) -> Str
     for r in rows {
         let code = format_submission_code(r.seq_number);
         let ans_map = r.answers.as_ref().and_then(|v| v.as_object());
-        let q_map = schemas_by_sub.get(&r.id);
+        let q_map = r
+            .form_version_id
+            .and_then(|fv_id| q_maps_by_version.get(&fv_id));
 
         let mut cells: Vec<String> = vec![
             csv_raw_cell(&r.id.to_string()),
             csv_raw_cell(&code),
-            csv_text_cell(&r.label),
+            csv_text_cell(&r.label, neutralize_formulas),
             csv_raw_cell(&r.status),
             csv_raw_cell(&r.participation_mode),
-            csv_text_cell(r.form_title.as_deref().unwrap_or("")),
+            csv_text_cell(r.form_title.as_deref().unwrap_or(""), neutralize_formulas),
             r.version_number.map(|v| v.to_string()).unwrap_or_default(),
             r.started
                 .map(|b| if b { "si" } else { "no" })
                 .unwrap_or("no")
                 .to_string(),
             r.feature_count.to_string(),
-            csv_text_cell(&r.facilitator_name),
+            csv_text_cell(&r.facilitator_name, neutralize_formulas),
             csv_raw_cell(&r.created_at.to_rfc3339()),
-            csv_raw_cell(
-                &r.finalized_at
-                    .map(|t| t.to_rfc3339())
-                    .unwrap_or_default(),
-            ),
+            csv_raw_cell(&r.finalized_at.map(|t| t.to_rfc3339()).unwrap_or_default()),
             csv_raw_cell(&r.updated_at.to_rfc3339()),
         ];
 
@@ -422,7 +480,7 @@ fn build_submissions_csv(rows: &[ExportSubmissionRow], include_bom: bool) -> Str
                 (Some(am), Some(q)) => format_answer_cell(q, am),
                 _ => String::new(),
             };
-            cells.push(csv_text_cell(&val));
+            cells.push(csv_text_cell(&val, neutralize_formulas));
         }
 
         out.push_str(&cells.join(","));
@@ -465,17 +523,17 @@ fn build_features_csv(rows: &[ExportFeatureRow], include_bom: bool) -> String {
             csv_raw_cell(&r.id.to_string()),
             csv_raw_cell(&r.submission_id.to_string()),
             csv_raw_cell(&code),
-            csv_text_cell(&r.submission_label),
+            csv_text_cell(&r.submission_label, true),
             csv_raw_cell(&r.submission_status),
-            csv_text_cell(&r.category_label),
+            csv_text_cell(&r.category_label, true),
             csv_raw_cell(&r.category_color),
             format!("{:.6}", r.lon),
             format!("{:.6}", r.lat),
             csv_raw_cell(&r.capture_method),
             r.accuracy_m.map(|a| format!("{a:.1}")).unwrap_or_default(),
-            csv_text_cell(&r.comment),
+            csv_text_cell(&r.comment, true),
             r.photo_count.to_string(),
-            csv_text_cell(&r.facilitator_name),
+            csv_text_cell(&r.facilitator_name, true),
             csv_raw_cell(&r.created_at.to_rfc3339()),
             csv_raw_cell(&r.updated_at.to_rfc3339()),
         ];
@@ -521,7 +579,8 @@ pub async fn export_geojson(
     let slug = load_project_slug(&state.pool, project_id).await?;
     let features = load_export_features(&state.pool, project_id, include_drafts).await?;
     let count = features.len();
-    let payload = serde_json::to_vec_pretty(&build_geojson_value(&features)).map_err(AppError::internal)?;
+    let payload =
+        serde_json::to_vec_pretty(&build_geojson_value(&features)).map_err(AppError::internal)?;
 
     record_audit(
         &state.pool,
@@ -567,10 +626,11 @@ pub async fn export_csv(
     let slug = load_project_slug(&state.pool, project_id).await?;
 
     let (csv_text, count, filename) = if dataset == "submissions" {
-        let rows = load_export_submissions(&state.pool, project_id, include_drafts).await?;
+        let (rows, schemas) =
+            load_export_submissions(&state.pool, project_id, include_drafts).await?;
         let count = rows.len();
         (
-            build_submissions_csv(&rows, true),
+            build_submissions_csv(&rows, &schemas, true, true),
             count,
             format!("{slug}_encuestas.csv"),
         )
@@ -612,14 +672,16 @@ pub async fn export_xlsx(
 
     let include_drafts = query.include_drafts.unwrap_or(false);
     let slug = load_project_slug(&state.pool, project_id).await?;
-    let submissions = load_export_submissions(&state.pool, project_id, include_drafts).await?;
+    let (submissions, schemas) =
+        load_export_submissions(&state.pool, project_id, include_drafts).await?;
     let features = load_export_features(&state.pool, project_id, include_drafts).await?;
     let sub_count = submissions.len();
     let feat_count = features.len();
 
-    let bytes = tokio::task::spawn_blocking(move || build_xlsx_bytes(&submissions, &features))
-        .await
-        .map_err(AppError::internal)??;
+    let bytes =
+        tokio::task::spawn_blocking(move || build_xlsx_bytes(&submissions, &schemas, &features))
+            .await
+            .map_err(AppError::internal)??;
 
     record_audit(
         &state.pool,
@@ -645,6 +707,7 @@ pub async fn export_xlsx(
 
 fn build_xlsx_bytes(
     submissions: &[ExportSubmissionRow],
+    schemas: &HashMap<Uuid, FormSchema>,
     features: &[ExportFeatureRow],
 ) -> Result<Vec<u8>, AppError> {
     let mut wb = Workbook::new();
@@ -652,7 +715,9 @@ fn build_xlsx_bytes(
 
     // Hoja 1: Relevamientos
     let ws_rel = wb.add_worksheet();
-    ws_rel.set_name("Relevamientos").map_err(AppError::internal)?;
+    ws_rel
+        .set_name("Relevamientos")
+        .map_err(AppError::internal)?;
     let rel_headers = [
         "Código",
         "Nombre",
@@ -723,7 +788,7 @@ fn build_xlsx_bytes(
     }
 
     // Hoja 2: Encuestas (respuestas por pregunta)
-    let (q_cols, schemas_by_sub) = collect_question_columns(submissions);
+    let (q_cols, q_maps_by_version) = collect_question_columns(submissions, schemas);
     let ws_enc = wb.add_worksheet();
     ws_enc.set_name("Encuestas").map_err(AppError::internal)?;
     let enc_base_headers = ["Código", "Nombre", "Estado", "Formulario", "Versión"];
@@ -745,7 +810,9 @@ fn build_xlsx_bytes(
     for (idx, r) in submissions.iter().enumerate() {
         let row = (idx + 1) as u32;
         let ans_map = r.answers.as_ref().and_then(|v| v.as_object());
-        let q_map = schemas_by_sub.get(&r.id);
+        let q_map = r
+            .form_version_id
+            .and_then(|fv_id| q_maps_by_version.get(&fv_id));
 
         ws_enc
             .write_string(row, 0, format_submission_code(r.seq_number))
@@ -770,17 +837,32 @@ fn build_xlsx_bytes(
         }
 
         for (offset, (q_id, _)) in q_cols.iter().enumerate() {
-            let val = match (ans_map, q_map.and_then(|m| m.get(q_id))) {
-                (Some(am), Some(q)) => format_answer_cell(q, am),
-                _ => String::new(),
-            };
-            ws_enc
-                .write_string(
-                    row,
-                    (enc_base_headers.len() + offset) as u16,
-                    sanitize_csv_cell(&val),
-                )
-                .map_err(AppError::internal)?;
+            let col = (enc_base_headers.len() + offset) as u16;
+            match (ans_map, q_map.and_then(|m| m.get(q_id))) {
+                (Some(am), Some(q)) => {
+                    if matches!(q.question_type, QuestionType::Number | QuestionType::Scale) {
+                        if let Some(num) = am
+                            .get(q_id)
+                            .and_then(|v| v.as_f64())
+                            .filter(|n| n.is_finite())
+                        {
+                            ws_enc
+                                .write_number(row, col, num)
+                                .map_err(AppError::internal)?;
+                            continue;
+                        }
+                    }
+                    let val = format_answer_cell(q, am);
+                    ws_enc
+                        .write_string(row, col, sanitize_csv_cell(&val))
+                        .map_err(AppError::internal)?;
+                }
+                _ => {
+                    ws_enc
+                        .write_string(row, col, "")
+                        .map_err(AppError::internal)?;
+                }
+            }
         }
     }
 
@@ -882,7 +964,8 @@ pub async fn export_gpkg(
 
     let include_drafts = query.include_drafts.unwrap_or(false);
     let slug = load_project_slug(&state.pool, project_id).await?;
-    let submissions = load_export_submissions(&state.pool, project_id, include_drafts).await?;
+    let (submissions, schemas) =
+        load_export_submissions(&state.pool, project_id, include_drafts).await?;
     let features = load_export_features(&state.pool, project_id, include_drafts).await?;
 
     let work_dir = std::env::temp_dir().join(format!("territorio_gpkg_{}", Uuid::new_v4()));
@@ -901,7 +984,7 @@ pub async fn export_gpkg(
         .await
         .map_err(AppError::internal)?;
 
-    let csv_text = build_submissions_csv(&submissions, false);
+    let csv_text = build_submissions_csv(&submissions, &schemas, false, false);
     tokio::fs::write(&csv_path, csv_text.as_bytes())
         .await
         .map_err(AppError::internal)?;

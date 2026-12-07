@@ -79,7 +79,7 @@ class SessionStore {
 					? sessionStorage.getItem(projectStorageKey(this.user.id))
 					: null;
 			if (saved && this.projects.some((p) => p.id === saved)) {
-				this.activeProjectId = saved;
+				this.selectProject(saved);
 			} else {
 				const preferred =
 					this.projects.find((p) => p.status === 'active') ?? this.projects[0] ?? null;

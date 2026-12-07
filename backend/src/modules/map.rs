@@ -917,17 +917,28 @@ pub async fn upsert_feature(
                     sid
                 }
                 None => {
+                    let allow_anonymous = project
+                        .config
+                        .get("allow_anonymous")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let default_mode = if allow_anonymous {
+                        "anonymous"
+                    } else {
+                        "voluntary"
+                    };
                     let new_sid = Uuid::new_v4();
                     let seq = next_submission_seq(&mut tx, project_id).await?;
                     sqlx::query(
                         r#"
                         INSERT INTO submissions (id, project_id, facilitator_id, participation_mode, status, revision, seq_number, label)
-                        VALUES ($1, $2, $3, 'anonymous', 'draft', 1, $4, '')
+                        VALUES ($1, $2, $3, $4, 'draft', 1, $5, '')
                         "#,
                     )
                     .bind(new_sid)
                     .bind(project_id)
                     .bind(user.id)
+                    .bind(default_mode)
                     .bind(seq)
                     .execute(&mut *tx)
                     .await?;
@@ -1212,6 +1223,22 @@ pub async fn delete_feature(
         .bind(project_id)
         .execute(&mut *tx)
         .await?;
+
+    if sub_status != "draft" {
+        record_audit(
+            &mut *tx,
+            Some(user.id),
+            "feature.admin_deleted",
+            "geo_feature",
+            Some(feature_id),
+            json!({
+                "project_id": project_id,
+                "previous_status": sub_status,
+                "deleted_files": orphan_keys.len()
+            }),
+        )
+        .await?;
+    }
 
     tx.commit().await?;
     remove_stored_files(&state.config.upload_dir, &orphan_keys).await;

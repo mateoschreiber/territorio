@@ -227,7 +227,7 @@
 				id="contenido-principal"
 				tabindex="-1"
 				class={isMapRoute
-					? 'relative min-h-0 flex-1 pb-[62px] lg:pb-0'
+					? 'relative min-h-0 flex-1 pb-[calc(62px+env(safe-area-inset-bottom,0px))] lg:pb-0'
 					: 'mx-auto w-full max-w-5xl flex-1 px-4 pt-6 pb-24 sm:px-6 lg:px-8 lg:py-8'}
 			>
 				{@render children()}

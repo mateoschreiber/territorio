@@ -62,8 +62,9 @@
 	let activeBasemap = $state<BasemapId>('vibrant');
 	let vectorFallbackTriggered = false;
 	let placingPin = $state(false);
-	let desktopPanel = $state<'none' | 'detail' | 'capture'>('none');
-	let mobileSheet = $state<'none' | 'detail' | 'capture'>('none');
+	let panelMode = $state<'none' | 'detail' | 'capture'>('none');
+	let isDesktop = $state(false);
+	let mqCleanup: (() => void) | null = null;
 	let filtersModalOpen = $state(false);
 	let activeSubSheetOpen = $state(false);
 	let basemapMenuOpen = $state(false);
@@ -190,6 +191,14 @@
 	}
 
 	onMount(async () => {
+		const mq = window.matchMedia('(min-width: 1024px)');
+		isDesktop = mq.matches;
+		const onMq = (e: MediaQueryListEvent) => {
+			isDesktop = e.matches;
+		};
+		mq.addEventListener('change', onMq);
+		mqCleanup = () => mq.removeEventListener('change', onMq);
+
 		const cfgMap = session.activeProject?.config?.map;
 		if (cfgMap?.basemap === 'streets' || cfgMap?.basemap === 'satellite' || cfgMap?.basemap === 'vibrant') {
 			activeBasemap = cfgMap.basemap;
@@ -207,6 +216,7 @@
 	});
 
 	onDestroy(() => {
+		mqCleanup?.();
 		if (moveDebounce) clearTimeout(moveDebounce);
 		clearPendingPhotos();
 		mapInstance?.remove();
@@ -232,8 +242,7 @@
 			lastProjectId = pid;
 			lastLinkedSubmissionParam = linkedSubmissionId;
 			selectedFeature = null;
-			desktopPanel = 'none';
-			mobileSheet = 'none';
+			panelMode = 'none';
 			placingPin = false;
 			filterSubmissionId = '';
 			filterCategoryId = '';
@@ -663,16 +672,20 @@
 	}
 
 	function updateCaptureCenter(lon: number, lat: number) {
-		captureLon = Number(lon.toFixed(6));
-		captureLat = Number(lat.toFixed(6));
-		if (captureMethod === 'gps' && captureOriginalFix) {
+		const nextLon = Number(lon.toFixed(6));
+		const nextLat = Number(lat.toFixed(6));
+		if (captureMethod === 'gps') {
+			const baseFix: [number, number] = captureOriginalFix ?? [captureLon, captureLat];
 			const moved =
-				Math.abs(captureLon - captureOriginalFix[0]) > 0.00002 ||
-				Math.abs(captureLat - captureOriginalFix[1]) > 0.00002;
+				Math.abs(nextLon - baseFix[0]) > 0.00002 ||
+				Math.abs(nextLat - baseFix[1]) > 0.00002;
 			if (moved) {
+				captureOriginalFix = baseFix;
 				captureMethod = 'gps_adjusted';
 			}
 		}
+		captureLon = nextLon;
+		captureLat = nextLat;
 	}
 
 	function beginPinPlacementForSubmission(subId: string) {
@@ -697,8 +710,7 @@
 			captureLon = Number(c.lng.toFixed(6));
 			captureLat = Number(c.lat.toFixed(6));
 		}
-		desktopPanel = 'none';
-		mobileSheet = 'none';
+		panelMode = 'none';
 		placingPin = true;
 	}
 
@@ -798,10 +810,7 @@
 			updateCaptureCenter(c.lng, c.lat);
 		}
 		placingPin = false;
-		desktopPanel = 'capture';
-		if (window.innerWidth < 1024) {
-			mobileSheet = 'capture';
-		}
+		panelMode = 'capture';
 	}
 
 	function cancelPinPlacement() {
@@ -827,10 +836,7 @@
 		confirmDeleteFeature = false;
 		adminFeatureReason = '';
 		viewMode = 'map';
-		desktopPanel = 'detail';
-		if (window.innerWidth < 1024) {
-			mobileSheet = 'detail';
-		}
+		panelMode = 'detail';
 		mapInstance?.easeTo({
 			center: f.geometry.coordinates,
 			zoom: Math.max(mapInstance.getZoom(), 16)
@@ -840,13 +846,11 @@
 	function startEditingSelectedFeature(mode: 'edit_draft' | 'admin_edit') {
 		editingMode = mode;
 		adminFeatureReason = '';
-		desktopPanel = 'capture';
-		if (window.innerWidth < 1024) mobileSheet = 'capture';
+		panelMode = 'capture';
 	}
 
 	function closeInspector() {
-		desktopPanel = 'none';
-		mobileSheet = 'none';
+		panelMode = 'none';
 		selectedFeature = null;
 	}
 
@@ -983,6 +987,7 @@
 	async function handleDeleteFeature() {
 		const pid = session.activeProjectId;
 		if (!pid || !selectedFeature) return;
+		const deletedSubId = selectedFeature.properties.submission_id;
 		busy = true;
 		errorMessage = '';
 		try {
@@ -990,7 +995,14 @@
 			closeInspector();
 			confirmDeleteFeature = false;
 			successMessage = 'Punto eliminado.';
-			await refreshFeatures();
+			const [subsRes] = await Promise.all([
+				api.submissions.list(pid, '', 100, 0),
+				refreshFeatures()
+			]);
+			projectSubmissions = subsRes.submissions;
+			if (activeSubmission?.id === deletedSubId) {
+				await loadActiveSubmissionContext(pid, deletedSubId);
+			}
 		} catch (err) {
 			errorMessage = err instanceof ApiClientError ? err.message : 'No se pudo eliminar el punto.';
 		} finally {
@@ -1403,7 +1415,7 @@
 			</div>
 
 			<!-- Bottom-Right Navigation Controls & Primary FAB -->
-			{#if desktopPanel === 'none'}
+			{#if panelMode === 'none'}
 				<div class="pointer-events-auto absolute right-3 bottom-9 z-20 flex flex-col items-end gap-2 sm:right-4 sm:bottom-10">
 					<div class="hidden flex-col overflow-hidden rounded-xl border border-border bg-surface/94 shadow-(--shadow-sm) backdrop-blur-md lg:flex">
 						<button
@@ -1447,7 +1459,7 @@
 						</button>
 					</div>
 
-					{#if session.activeProject.config?.participation_mode !== 'survey_only'}
+					{#if session.activeProject.config?.participation_mode !== 'survey_only' && session.activeProject.status !== 'archived' && (session.activeProject.status !== 'draft' || session.isAdmin)}
 						<button
 							type="button"
 							onclick={startNewCapture}
@@ -1462,12 +1474,12 @@
 		{/if}
 
 		<!-- Desktop Floating Slide-over Drawer (Inspector or Capture) -->
-		{#if desktopPanel !== 'none' && viewMode === 'map'}
+		{#if isDesktop && panelMode !== 'none' && viewMode === 'map'}
 			<aside
-				aria-label={desktopPanel === 'capture' ? 'Nuevo punto' : 'Detalle del punto'}
+				aria-label={panelMode === 'capture' ? 'Nuevo punto' : 'Detalle del punto'}
 				class="absolute top-[76px] right-4 bottom-11 z-20 hidden w-[360px] flex-col overflow-hidden rounded-2xl border border-border bg-surface/96 shadow-(--shadow-float) backdrop-blur-md lg:flex"
 			>
-				{#if desktopPanel === 'capture'}
+				{#if panelMode === 'capture'}
 					<div class="flex items-center justify-between border-b border-border px-4 py-3.5">
 						<h2 class="font-display text-base font-bold text-ink">
 							{editingMode === 'create'
@@ -1478,7 +1490,7 @@
 						</h2>
 						<button
 							type="button"
-							onclick={() => (desktopPanel = 'none')}
+							onclick={closeInspector}
 							aria-label="Cerrar panel"
 							class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted hover:bg-surface-subtle"
 						>
@@ -1488,7 +1500,7 @@
 					<div class="flex-1 overflow-y-auto p-4">
 						{@render captureFormContent()}
 					</div>
-				{:else if desktopPanel === 'detail' && selectedFeature}
+				{:else if panelMode === 'detail' && selectedFeature}
 					<div class="flex items-start justify-between gap-2 border-b border-border px-4 py-3.5">
 						<div class="min-w-0">
 							<div class="flex items-center gap-2">
@@ -1526,26 +1538,26 @@
 	</div>
 
 	<!-- Mobile Sheet (<dialog>) for Capture or Detail -->
-	<ModalDialog
-		open={mobileSheet !== 'none'}
-		variant="sheet"
-		title={mobileSheet === 'capture'
-			? editingMode === 'create'
-				? 'Registrar punto'
-				: editingMode === 'admin_edit'
-					? 'Corregir punto (Admin)'
-					: 'Editar punto'
-			: (selectedFeature?.properties.category_snapshot?.label ?? 'Detalle del punto')}
-		onclose={() => {
-			mobileSheet = 'none';
-		}}
-	>
-		{#if mobileSheet === 'capture'}
-			{@render captureFormContent()}
-		{:else if mobileSheet === 'detail' && selectedFeature}
-			{@render detailContent()}
-		{/if}
-	</ModalDialog>
+	{#if !isDesktop}
+		<ModalDialog
+			open={panelMode !== 'none'}
+			variant="sheet"
+			title={panelMode === 'capture'
+				? editingMode === 'create'
+					? 'Registrar punto'
+					: editingMode === 'admin_edit'
+						? 'Corregir punto (Admin)'
+						: 'Editar punto'
+				: (selectedFeature?.properties.category_snapshot?.label ?? 'Detalle del punto')}
+			onclose={closeInspector}
+		>
+			{#if panelMode === 'capture'}
+				{@render captureFormContent()}
+			{:else if panelMode === 'detail' && selectedFeature}
+				{@render detailContent()}
+			{/if}
+		</ModalDialog>
+	{/if}
 
 	<!-- Categories Management Modal (<dialog>, Admin only) -->
 	{#if session.isAdmin}
@@ -2078,8 +2090,7 @@
 			<button
 				type="button"
 				onclick={() => {
-					desktopPanel = 'none';
-					mobileSheet = 'none';
+					panelMode = 'none';
 					placingPin = true;
 				}}
 				class="touch-target rounded-xl border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-subtle"
@@ -2181,8 +2192,19 @@
 				<div class="space-y-2 border-t border-border pt-3">
 					<button
 						type="button"
-						onclick={() => startEditingSelectedFeature('edit_draft')}
+						onclick={() =>
+							selectedFeature &&
+							beginPinPlacementForSubmission(selectedFeature.properties.submission_id)}
 						class="touch-target inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-brand px-4 text-xs font-semibold text-white hover:bg-brand-hover"
+					>
+						<Plus class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>Agregar otro punto</span>
+					</button>
+
+					<button
+						type="button"
+						onclick={() => startEditingSelectedFeature('edit_draft')}
+						class="touch-target inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-border bg-canvas px-4 text-xs font-semibold text-ink hover:bg-surface-subtle"
 					>
 						<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
 						<span>Editar punto</span>

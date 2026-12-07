@@ -522,6 +522,28 @@ mod tests {
 
         let thumb = image::load_from_memory(&processed.thumb_bytes).unwrap();
         assert!(thumb.width() <= MAX_THUMB_DIM && thumb.height() <= MAX_THUMB_DIM);
+
+        // Verifica que una imagen JPEG con tag EXIF Orientation=6 (rotada 90° CW)
+        // intercambie ancho/alto y quede sin metadatos EXIF tras process_image_bytes.
+        let src_img = DynamicImage::ImageRgb8(RgbImage::from_fn(200, 100, |_, _| {
+            image::Rgb([30, 140, 90])
+        }));
+        let mut jpeg_raw = Cursor::new(Vec::new());
+        src_img.write_to(&mut jpeg_raw, ImageFormat::Jpeg).unwrap();
+        let jpeg_bytes = jpeg_raw.into_inner();
+        let exif_app1: &[u8] = &[
+            0xFF, 0xE1, 0x00, 0x22, b'E', b'x', b'i', b'f', 0x00, 0x00, b'I', b'I', 0x2A, 0x00,
+            0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00,
+            0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let mut with_exif = Vec::with_capacity(jpeg_bytes.len() + exif_app1.len());
+        with_exif.extend_from_slice(&jpeg_bytes[..2]);
+        with_exif.extend_from_slice(exif_app1);
+        with_exif.extend_from_slice(&jpeg_bytes[2..]);
+
+        let rotated = process_image_bytes(&with_exif).unwrap();
+        assert_eq!((rotated.width, rotated.height), (100, 200));
+        assert!(!rotated.full_bytes.windows(4).any(|w| w == b"Exif"));
     }
 
     #[test]
@@ -532,6 +554,8 @@ mod tests {
         assert_eq!(sanitize_csv_cell("=SUM(A1:A2)"), "'=SUM(A1:A2)");
         assert_eq!(sanitize_csv_cell("+cmd"), "'+cmd");
         assert_eq!(sanitize_csv_cell("-2+3"), "'-2+3");
+        assert_eq!(sanitize_csv_cell("-5"), "-5");
+        assert_eq!(sanitize_csv_cell(" -12.5 "), " -12.5 ");
         assert_eq!(sanitize_csv_cell("@evil"), "'@evil");
         assert_eq!(sanitize_csv_cell("  =1+1"), "'  =1+1");
         assert_eq!(sanitize_csv_cell("Plaza Norte"), "Plaza Norte");

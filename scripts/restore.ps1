@@ -5,6 +5,18 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if (Test-Path ".env") {
+    foreach ($line in Get-Content ".env") {
+        if ($line -match '^\s*([^#=]+?)\s*=\s*(.*)\s*$') {
+            $k = $matches[1].Trim()
+            $v = $matches[2].Trim().Trim('"').Trim("'")
+            if (-not [Environment]::GetEnvironmentVariable($k)) {
+                [Environment]::SetEnvironmentVariable($k, $v, "Process")
+            }
+        }
+    }
+}
+
 $dumpPath = Join-Path $BackupDir "db.dump"
 $uploadsPath = Join-Path $BackupDir "uploads.tar.gz"
 $sumsPath = Join-Path $BackupDir "SHA256SUMS"

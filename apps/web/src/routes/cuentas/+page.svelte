@@ -369,7 +369,7 @@
 						bind:value={newLogin}
 						required
 						minlength="3"
-						maxlength="32"
+						maxlength="64"
 						autocapitalize="none"
 						autocorrect="off"
 						spellcheck="false"
@@ -477,7 +477,7 @@
 					bind:value={editLogin}
 					required
 					minlength="3"
-					maxlength="32"
+					maxlength="64"
 					autocapitalize="none"
 					autocorrect="off"
 					spellcheck="false"

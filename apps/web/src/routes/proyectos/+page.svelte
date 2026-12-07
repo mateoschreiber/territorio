@@ -118,18 +118,35 @@
 		successMessage = '';
 	}
 
-	function parseMapConfig(lonStr: string, latStr: string) {
-		const lon = Number(lonStr);
-		const lat = Number(latStr);
-		if (Number.isFinite(lon) && Number.isFinite(lat)) {
-			return { center: [lon, lat] as [number, number], zoom: DEFAULT_MAP_ZOOM };
+	function parseMapConfig(
+		lonStr: string,
+		latStr: string,
+		fallbackZoom: number = DEFAULT_MAP_ZOOM
+	): { center: [number, number]; zoom: number } | null {
+		const lon = Number(lonStr.trim().replace(',', '.'));
+		const lat = Number(latStr.trim().replace(',', '.'));
+		if (
+			!Number.isFinite(lon) ||
+			!Number.isFinite(lat) ||
+			lon < -180 ||
+			lon > 180 ||
+			lat < -90 ||
+			lat > 90
+		) {
+			return null;
 		}
-		return { center: DEFAULT_MAP_CENTER, zoom: DEFAULT_MAP_ZOOM };
+		return { center: [lon, lat], zoom: fallbackZoom };
 	}
 
 	async function handleCreate(event: SubmitEvent) {
 		event.preventDefault();
 		clearFeedback();
+		const mapCfg = parseMapConfig(createCenterLon, createCenterLat);
+		if (!mapCfg) {
+			errorMessage =
+				'Las coordenadas iniciales del mapa deben ser válidas (latitud -90..90, longitud -180..180).';
+			return;
+		}
 		busy = true;
 		try {
 			const created = await api.projects.create({
@@ -139,7 +156,7 @@
 				config: {
 					participation_mode: createMode,
 					allow_anonymous: true,
-					map: parseMapConfig(createCenterLon, createCenterLat)
+					map: mapCfg
 				}
 			});
 			createName = '';
@@ -175,6 +192,16 @@
 		event.preventDefault();
 		if (!editingProject) return;
 		clearFeedback();
+		const mapCfg = parseMapConfig(
+			editCenterLon,
+			editCenterLat,
+			editingProject.config?.map?.zoom ?? DEFAULT_MAP_ZOOM
+		);
+		if (!mapCfg) {
+			errorMessage =
+				'Las coordenadas iniciales del mapa deben ser válidas (latitud -90..90, longitud -180..180).';
+			return;
+		}
 		busy = true;
 		try {
 			const updated = await api.projects.update(editingProject.id, {
@@ -186,7 +213,7 @@
 					participation_mode: editMode,
 					map: {
 						...editingProject.config?.map,
-						...parseMapConfig(editCenterLon, editCenterLat)
+						...mapCfg
 					}
 				}
 			});

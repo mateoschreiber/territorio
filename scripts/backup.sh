@@ -6,6 +6,13 @@ BACKUP_ROOT="${1:-./backups}"
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 TARGET_DIR="${BACKUP_ROOT}/territorio-${STAMP}"
 
+if [ -f ".env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
 POSTGRES_USER="${POSTGRES_USER:-territorio}"
 POSTGRES_DB="${POSTGRES_DB:-territorio}"
 

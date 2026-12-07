@@ -35,9 +35,6 @@ export async function prepareImageForUpload(file: File): Promise<File> {
 				canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85)
 			);
 			if (!blob || blob.size === 0) return file;
-			if (blob.size > file.size && file.type === 'image/jpeg' && scale === 1) {
-				return file;
-			}
 			return new File([blob], jpegFileName(file.name), {
 				type: 'image/jpeg',
 				lastModified: file.lastModified

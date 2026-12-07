@@ -8,6 +8,13 @@ if [ $# -lt 1 ]; then
 fi
 
 BACKUP_DIR="$1"
+if [ -f ".env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
 POSTGRES_USER="${POSTGRES_USER:-territorio}"
 POSTGRES_DB="${POSTGRES_DB:-territorio}"
 

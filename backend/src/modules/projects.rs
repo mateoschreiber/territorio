@@ -827,11 +827,37 @@ pub async fn project_summary(
     .fetch_one(&state.pool)
     .await?;
 
-    let photos_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM files WHERE project_id = $1")
-            .bind(project_id)
-            .fetch_one(&state.pool)
-            .await?;
+    let photos_count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(DISTINCT f.id)::bigint
+        FROM files f
+        WHERE f.project_id = $1
+          AND (
+              EXISTS(
+                  SELECT 1
+                  FROM feature_files ff
+                  JOIN geo_features gf ON gf.id = ff.feature_id AND gf.project_id = ff.project_id
+                  JOIN submissions s ON s.id = gf.submission_id AND s.project_id = gf.project_id
+                  WHERE ff.file_id = f.id
+                    AND s.status <> 'archived'
+                    AND ($2::boolean OR s.status <> 'draft' OR s.facilitator_id = $3)
+              )
+              OR EXISTS(
+                  SELECT 1
+                  FROM response_files rf
+                  JOIN submissions s ON s.id = rf.submission_id AND s.project_id = rf.project_id
+                  WHERE rf.file_id = f.id
+                    AND s.status <> 'archived'
+                    AND ($2::boolean OR s.status <> 'draft' OR s.facilitator_id = $3)
+              )
+          )
+        "#,
+    )
+    .bind(project_id)
+    .bind(is_admin)
+    .bind(user.id)
+    .fetch_one(&state.pool)
+    .await?;
 
     let published_form = sqlx::query_as::<_, PublishedFormSummary>(
         r#"

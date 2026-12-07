@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::FromRow;
 use std::collections::BTreeSet;
@@ -112,6 +112,13 @@ pub struct UpdateSubmissionMetaRequest {
     pub participation_mode: Option<String>,
 }
 
+fn deserialize_double_option<'de, D>(deserializer: D) -> Result<Option<Option<Value>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
 #[derive(Deserialize)]
 pub struct UpsertSubmissionRequest {
     pub form_version_id: Uuid,
@@ -120,7 +127,8 @@ pub struct UpsertSubmissionRequest {
     pub started: bool,
     pub label: Option<String>,
     pub answers: Value,
-    pub voluntary_data: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub voluntary_data: Option<Option<Value>>,
     pub expected_revision: Option<i32>,
 }
 
@@ -531,6 +539,23 @@ pub async fn update_submission_meta(
             .await?;
     }
 
+    if status != "draft" {
+        record_audit(
+            &mut *tx,
+            Some(user.id),
+            "submission.meta_updated",
+            "submission",
+            Some(submission_id),
+            json!({
+                "project_id": project_id,
+                "previous_status": status,
+                "label": next_label,
+                "participation_mode": next_mode
+            }),
+        )
+        .await?;
+    }
+
     tx.commit().await?;
     fetch_submission_detail(&state.pool, &user, project_id, submission_id)
         .await
@@ -544,6 +569,17 @@ pub async fn upsert_submission(
     Json(payload): Json<UpsertSubmissionRequest>,
 ) -> Result<Json<SubmissionDetailResponse>, AppError> {
     let project = ensure_project_access(&state.pool, &user, project_id).await?;
+    let project_mode = project
+        .config
+        .get("participation_mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("both");
+    if project_mode == "map_only" {
+        return Err(AppError::unprocessable(
+            "survey_disabled_for_project",
+            "Este proyecto está configurado en modalidad solo mapa.",
+        ));
+    }
     let mode = validate_participation_mode(&payload.participation_mode)?;
     let allow_anonymous = project
         .config
@@ -557,7 +593,10 @@ pub async fn upsert_submission(
         ));
     }
 
-    let clean_voluntary = normalize_voluntary_data(mode, payload.voluntary_data)?;
+    let voluntary_patch = match payload.voluntary_data {
+        None => None,
+        Some(inner) => Some(normalize_voluntary_data(mode, inner)?),
+    };
     let requested_label = match payload.label.as_deref() {
         Some(raw) => Some(normalize_submission_label(Some(raw))?),
         None => None,
@@ -647,7 +686,7 @@ pub async fn upsert_submission(
             .execute(&mut *tx)
             .await?;
 
-            if let Some(vdata) = clean_voluntary {
+            if let Some(Some(vdata)) = voluntary_patch {
                 sqlx::query(
                     "INSERT INTO respondent_data (submission_id, voluntary_data) VALUES ($1, $2)",
                 )
@@ -738,24 +777,31 @@ pub async fn upsert_submission(
             .execute(&mut *tx)
             .await?;
 
-            if let Some(vdata) = clean_voluntary {
-                sqlx::query(
-                    r#"
-                    INSERT INTO respondent_data (submission_id, voluntary_data, updated_at)
-                    VALUES ($1, $2, now())
-                    ON CONFLICT (submission_id)
-                    DO UPDATE SET voluntary_data = EXCLUDED.voluntary_data, updated_at = now()
-                    "#,
-                )
-                .bind(submission_id)
-                .bind(vdata)
-                .execute(&mut *tx)
-                .await?;
-            } else {
+            if mode == "anonymous" {
                 sqlx::query("DELETE FROM respondent_data WHERE submission_id = $1")
                     .bind(submission_id)
                     .execute(&mut *tx)
                     .await?;
+            } else if let Some(next_voluntary) = voluntary_patch {
+                if let Some(vdata) = next_voluntary {
+                    sqlx::query(
+                        r#"
+                        INSERT INTO respondent_data (submission_id, voluntary_data, updated_at)
+                        VALUES ($1, $2, now())
+                        ON CONFLICT (submission_id)
+                        DO UPDATE SET voluntary_data = EXCLUDED.voluntary_data, updated_at = now()
+                        "#,
+                    )
+                    .bind(submission_id)
+                    .bind(vdata)
+                    .execute(&mut *tx)
+                    .await?;
+                } else {
+                    sqlx::query("DELETE FROM respondent_data WHERE submission_id = $1")
+                        .bind(submission_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
             }
         }
     }
@@ -985,7 +1031,7 @@ pub async fn admin_edit_submission(
         }
     }
 
-    let (old_answers, schema_json): (Value, Value) = sqlx::query_as(
+    let survey_opt: Option<(Value, Value)> = sqlx::query_as(
         r#"
         SELECT sr.answers, fv.schema_json
         FROM survey_responses sr
@@ -994,27 +1040,33 @@ pub async fn admin_edit_submission(
         "#,
     )
     .bind(submission_id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
 
-    let schema: FormSchema = serde_json::from_value(schema_json).map_err(AppError::internal)?;
-    if let Err(fields) = validate_answers(&schema, &payload.answers, true) {
-        return Err(AppError::unprocessable(
-            "validation_failed",
-            "Las respuestas corregidas no cumplen con la versión fijada del formulario.",
+    let changed_fields = if let Some((old_answers, schema_json)) = survey_opt {
+        let schema: FormSchema = serde_json::from_value(schema_json).map_err(AppError::internal)?;
+        if let Err(fields) = validate_answers(&schema, &payload.answers, true) {
+            return Err(AppError::unprocessable(
+                "validation_failed",
+                "Las respuestas corregidas no cumplen con la versión fijada del formulario.",
+            )
+            .with_details(json!({ "fields": fields })));
+        }
+
+        let diff = diff_answer_keys(&old_answers, &payload.answers);
+
+        sqlx::query(
+            "UPDATE survey_responses SET answers = $2, updated_at = now() WHERE submission_id = $1",
         )
-        .with_details(json!({ "fields": fields })));
-    }
+        .bind(submission_id)
+        .bind(&payload.answers)
+        .execute(&mut *tx)
+        .await?;
 
-    let changed_fields = diff_answer_keys(&old_answers, &payload.answers);
-
-    sqlx::query(
-        "UPDATE survey_responses SET answers = $2, updated_at = now() WHERE submission_id = $1",
-    )
-    .bind(submission_id)
-    .bind(&payload.answers)
-    .execute(&mut *tx)
-    .await?;
+        diff
+    } else {
+        Vec::new()
+    };
 
     sqlx::query(
         "UPDATE submissions SET status = $2, revision = revision + 1, updated_at = now() WHERE id = $1",
@@ -1117,10 +1169,8 @@ pub async fn delete_submission(
         .await?;
 
     let file_ids: Vec<Uuid> = file_rows.iter().map(|(id, _, _)| *id).collect();
-    let file_keys: Vec<(String, String)> = file_rows
-        .into_iter()
-        .map(|(_, sk, tk)| (sk, tk))
-        .collect();
+    let file_keys: Vec<(String, String)> =
+        file_rows.into_iter().map(|(_, sk, tk)| (sk, tk)).collect();
 
     if !file_ids.is_empty() {
         sqlx::query("DELETE FROM files WHERE project_id = $1 AND id = ANY($2)")
@@ -1190,12 +1240,11 @@ pub async fn purge_project_submissions(
             .fetch_one(&mut *tx)
             .await?;
 
-    let file_keys: Vec<(String, String)> = sqlx::query_as(
-        "SELECT storage_key, thumb_key FROM files WHERE project_id = $1",
-    )
-    .bind(project_id)
-    .fetch_all(&mut *tx)
-    .await?;
+    let file_keys: Vec<(String, String)> =
+        sqlx::query_as("SELECT storage_key, thumb_key FROM files WHERE project_id = $1")
+            .bind(project_id)
+            .fetch_all(&mut *tx)
+            .await?;
 
     let deleted_files = file_keys.len();
 

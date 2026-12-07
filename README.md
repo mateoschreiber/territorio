@@ -44,7 +44,7 @@ flowchart LR
 | **Cuentas y acceso** | **Operativo (`v1.0`)** | Sesiones opacas `HttpOnly` revocables (SHA-256), Argon2id, límite de intentos por IP y cuenta, guarda CSRF por origen, CRUD exclusivo de administradores, protección del último admin activo y desactivación segura ante referencias. |
 | **Proyectos multiproyecto** | **Operativo (`v1.0`)** | Creación, edición, centro de mapa configurable, asignación de facilitadores, duplicación limpia de configuración base y archivo preservando historial. |
 | **Encuestas versionadas** | **Operativo (`v1.0`)** | Constructor visual desde cero por secciones, 9 tipos de pregunta y lógica condicional, publicación inmutable, relevamiento identificable (`REL-00X` + nombre opcional), modalidad anónima/voluntaria, visor con miniaturas/lightbox de adjuntos y fotos de mapa, borrado individual, vaciado de respuestas de prueba y corrección administrativa auditada. |
-| **Mapa, GPS y fotos** | **Operativo (`v1.0`)** | Mapa full-bleed despejado (>80 % de lienzo libre en móvil) centrado por defecto en Encarnación (`-27.3334, -55.8569`), capas base **Mapa**, **Calles** y **Satélite**, clustering GeoJSON por `bbox`, filtros y categorías en panel desplegable, filtro estricto por relevamiento, GPS/manual/ajuste, edición directa de puntos y fotografías privadas sin EXIF (`2048 px` / `320 px`). |
+| **Mapa, GPS y fotos** | **Operativo (`v1.0`)** | Mapa full-bleed despejado (>80 % de lienzo libre en móvil) centrado por defecto en Encarnación (`-27.3334, -55.8569`), capas base **Mapa**, **Calles** y **Satélite**, clustering GeoJSON por `bbox`, filtros y categorías en panel desplegable, filtro estricto por relevamiento, captura continua de puntos en móvil/Safari iOS, GPS/manual/ajuste, edición directa de puntos y fotografías privadas con orientación EXIF aplicada y metadatos eliminados (`2048 px` / `320 px`). |
 | **Exportación GIS y tablas** | **Operativo (`v1.0`)** | Exportación administrativa bajo demanda (omitiendo `respondent_data` por defecto y neutralizando fórmulas CSV/XLSX) en **GeoJSON**, **CSV** (encuestas y puntos), **Excel (.xlsx)** multi-hoja y **GeoPackage (.gpkg)** `EPSG:4326` para QGIS. |
 | **Resiliencia avanzada y estadística** | **Planificado (`v1.1`)** | Cola offline para fotografías, clonación completa de formularios/categorías y agregaciones estadísticas SQL con ECharts. |
 
@@ -147,10 +147,14 @@ Antes de cualquier actualización o respaldo periódico, utiliza los scripts inc
   npm --prefix apps/web run check
   npm --prefix apps/web run build
   ```
-- **Pruebas unitarias de backend:**
+- **Pruebas unitarias de backend y smoke HTTP:**
   ```bash
   cargo fmt --manifest-path backend/Cargo.toml --check
   cargo test --manifest-path backend/Cargo.toml --offline --locked
+  ```
+  Con la pila levantada en `http://localhost:8080`, puedes ejecutar el smoke test no destructivo (crea y limpia un proyecto temporal):
+  ```powershell
+  $env:SMOKE_ADMIN_LOGIN="admin"; $env:SMOKE_ADMIN_PASSWORD="..."; .\scripts\smoke.ps1
   ```
 
 Documentación técnica del repositorio:

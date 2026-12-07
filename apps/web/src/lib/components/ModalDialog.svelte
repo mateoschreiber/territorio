@@ -60,7 +60,7 @@
 
 	const widthClass = $derived(
 		variant === 'sheet'
-			? 'w-full max-w-2xl'
+			? 'w-full max-w-full sm:max-w-2xl'
 			: size === 'sm'
 				? 'w-[min(420px,calc(100vw-2rem))]'
 				: size === 'lg'
@@ -84,9 +84,9 @@
 	onclose={handleClose}
 	onpointerdown={handlePointerDown}
 	onpointerup={handlePointerUp}
-	class="{widthClass} {positionClass} border border-border bg-surface p-0 text-ink shadow-(--shadow-float) open:flex open:flex-col"
+	class="{widthClass} {positionClass} overflow-y-auto border border-border bg-surface p-0 text-ink shadow-(--shadow-float)"
 >
-	<header class="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
+	<header class="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-border bg-surface px-5 py-4">
 		<div class="min-w-0">
 			<h1 id={titleId} class="font-display text-lg font-bold tracking-tight text-ink">
 				{title}
@@ -105,7 +105,7 @@
 		</button>
 	</header>
 
-	<div class="flex-1 overflow-y-auto px-5 py-4">
+	<div class="px-5 py-4 {variant === 'sheet' ? 'pb-[max(1rem,env(safe-area-inset-bottom,0px))]' : ''}">
 		{@render children()}
 	</div>
 </dialog>

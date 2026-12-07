@@ -20,7 +20,12 @@
 	import ExportModal from '$lib/components/ExportModal.svelte';
 	import ModalDialog from '$lib/components/ModalDialog.svelte';
 	import StartSubmissionModal from '$lib/components/StartSubmissionModal.svelte';
-	import { formatDate, submissionDisplayName } from '$lib/format';
+	import {
+		formatDate,
+		submissionBadgeClass,
+		submissionDisplayName,
+		submissionStatusLabel
+	} from '$lib/format';
 	import {
 		clearProjectLocalDrafts,
 		deleteLocalDraft,
@@ -118,12 +123,21 @@
 		busy = true;
 		errorMessage = '';
 		try {
+			const hasLocalVoluntary =
+				Boolean(draft.voluntaryData?.nombre_o_alias?.trim()) ||
+				Boolean(draft.voluntaryData?.contacto?.trim()) ||
+				Boolean(draft.voluntaryData?.referencia_barrial?.trim());
 			const res = await api.submissions.upsert(session.activeProjectId, draft.id, {
 				form_version_id: draft.formVersionId,
 				participation_mode: draft.participationMode,
 				started: true,
+				label: draft.label,
 				answers: draft.answers,
-				voluntary_data: draft.participationMode === 'voluntary' ? draft.voluntaryData : null,
+				...(draft.participationMode === 'anonymous'
+					? { voluntary_data: null }
+					: hasLocalVoluntary
+						? { voluntary_data: draft.voluntaryData }
+						: {}),
 				expected_revision: draft.serverRevision ?? undefined
 			});
 			await markDraftSynced(draft.id, res.submission.revision, true);
@@ -416,32 +430,6 @@
 				? true
 				: target?.options?.[0]?.id ?? '';
 		q.condition = { question_id: targetId, operator: defaultOp, value: defaultVal };
-	}
-
-	function submissionStatusBadge(status: SubmissionStatus): string {
-		switch (status) {
-			case 'draft':
-				return 'bg-accent-soft text-accent border-[#e7c9ae]';
-			case 'finalized':
-				return 'bg-brand-soft text-brand border-brand-border';
-			case 'reviewed':
-				return 'bg-brand text-white border-brand';
-			case 'archived':
-				return 'bg-surface-subtle text-ink-muted border-border';
-		}
-	}
-
-	function submissionStatusLabel(status: SubmissionStatus): string {
-		switch (status) {
-			case 'draft':
-				return 'Borrador';
-			case 'finalized':
-				return 'Finalizado';
-			case 'reviewed':
-				return 'Revisado';
-			case 'archived':
-				return 'Archivado';
-		}
 	}
 </script>
 
@@ -741,7 +729,7 @@
 												{submissionDisplayName(sub.code, sub.label)}
 											</span>
 											<span
-												class="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium {submissionStatusBadge(
+												class="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium {submissionBadgeClass(
 													sub.status
 												)}"
 											>
@@ -752,7 +740,7 @@
 											{#if sub.form_title}
 												{sub.form_title} · v{sub.version_number}
 											{:else}
-												Solo mapa ({sub.feature_count} punto{sub.feature_count === 1 ? '' : 's'})
+												Solo mapa
 											{/if}
 											· {sub.facilitator_name} ·
 											{sub.participation_mode === 'voluntary' ? 'Con datos voluntarios' : 'Anónima'} ·
@@ -971,6 +959,19 @@
 										class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm text-ink"
 									/>
 								</div>
+								<div class="sm:col-span-2">
+									<label for="form-edit-desc" class="mb-1 block text-xs font-medium text-ink">
+										Descripción del formulario
+									</label>
+									<textarea
+										id="form-edit-desc"
+										rows="2"
+										maxlength="2000"
+										bind:value={editDescription}
+										placeholder="Indicaciones o contexto del formulario…"
+										class="w-full rounded-lg border border-border bg-canvas p-3 text-sm text-ink"
+									></textarea>
+								</div>
 							</div>
 
 							{#each editSchema.sections as sec, sIdx (sIdx)}
@@ -1035,7 +1036,7 @@
 														<option value="number">Número</option>
 														<option value="scale">Escala</option>
 														<option value="select">Lista</option>
-														<option value="file">Adjunto (F3)</option>
+														<option value="file">Fotografía / adjunto</option>
 													</select>
 													<div class="flex items-center justify-between gap-2 sm:col-span-2">
 														<label class="flex items-center gap-1.5 text-xs text-ink">

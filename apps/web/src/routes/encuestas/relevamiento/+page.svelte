@@ -66,6 +66,7 @@
 
 	let participationMode = $state<SubmissionParticipationMode>('anonymous');
 	let voluntaryData = $state<VoluntaryData>({});
+	let voluntaryDirty = $state(false);
 	let answers = $state<Record<string, unknown>>({});
 
 	let currentStep = $state(0); // 0..sections.length-1, sections.length = resumen
@@ -73,6 +74,7 @@
 
 	// Admin edit & media viewer state
 	let adminEditOpen = $state(false);
+	let adminEditSnapshot = $state<Record<string, unknown> | null>(null);
 	let adminReason = $state('');
 	let adminTargetStatus = $state<'reviewed' | 'finalized' | 'archived'>('reviewed');
 	let linkedFeatures = $state<GeoFeature[]>([]);
@@ -131,12 +133,17 @@
 				formVersionId = local.formVersionId;
 				versionNumber = local.versionNumber;
 				schema = local.schema;
+				submissionCode = local.code ?? '';
+				submissionLabel = local.label ?? '';
+				labelDraft = local.label ?? '';
 				participationMode = local.participationMode;
 				voluntaryData = { ...local.voluntaryData };
+				voluntaryDirty = false;
 				answers = { ...local.answers };
 				serverRevision = local.serverRevision;
 				syncState = local.syncState;
 				conflictServerRevision = local.conflictRevision;
+				session.setActiveSubmission(submissionId);
 				loading = false;
 				return;
 			}
@@ -161,8 +168,12 @@
 				formVersionId = ver.id;
 				versionNumber = ver.version_number;
 				schema = ver.schema_json;
+				participationMode =
+					session.activeProject?.config?.allow_anonymous === false ? 'voluntary' : 'anonymous';
+				voluntaryDirty = false;
 				status = 'draft';
 				syncState = 'local';
+				session.setActiveSubmission(submissionId);
 				await persistLocally('local');
 				loading = false;
 				return;
@@ -181,6 +192,7 @@
 			serverRevision = remote.submission.revision;
 			participationMode = remote.submission.participation_mode;
 			voluntaryData = remote.voluntary_data ? { ...remote.voluntary_data } : {};
+			voluntaryDirty = false;
 			if (status === 'draft') {
 				session.setActiveSubmission(submissionId);
 			}
@@ -233,11 +245,16 @@
 				formVersionId = local.formVersionId;
 				versionNumber = local.versionNumber;
 				schema = local.schema;
+				submissionCode = local.code ?? '';
+				submissionLabel = local.label ?? '';
+				labelDraft = local.label ?? '';
 				participationMode = local.participationMode;
 				voluntaryData = { ...local.voluntaryData };
+				voluntaryDirty = false;
 				answers = { ...local.answers };
 				serverRevision = local.serverRevision;
 				syncState = 'error';
+				session.setActiveSubmission(submissionId);
 				errorMessage = 'Sin conexión con el servidor; trabajando sobre la última copia local.';
 			} else {
 				errorMessage =
@@ -255,6 +272,8 @@
 			id: submissionId,
 			userId: session.user.id,
 			projectId: session.activeProjectId,
+			code: submissionCode || undefined,
+			label: submissionLabel || undefined,
 			formId,
 			formTitle,
 			formVersionId,
@@ -294,14 +313,18 @@
 			const pid = session.activeProjectId;
 			if (!pid) return false;
 			try {
+				const sentVoluntary = participationMode === 'anonymous' || voluntaryDirty;
 				const res = await api.submissions.upsert(pid, submissionId, {
 					form_version_id: formVersionId,
 					participation_mode: participationMode,
 					started: true,
 					answers,
-					voluntary_data: participationMode === 'voluntary' ? voluntaryData : null,
+					...(sentVoluntary
+						? { voluntary_data: participationMode === 'voluntary' ? voluntaryData : null }
+						: {}),
 					expected_revision: serverRevision ?? undefined
 				});
+				if (sentVoluntary) voluntaryDirty = false;
 				serverRevision = res.submission.revision;
 				submissionCode = res.submission.code;
 				submissionLabel = res.submission.label;
@@ -372,6 +395,7 @@
 		}
 		confirmAnonymousSwitch = false;
 		participationMode = next;
+		voluntaryDirty = true;
 		if (next === 'anonymous') {
 			voluntaryData = {};
 		}
@@ -396,6 +420,17 @@
 	}
 
 	const missingRequired = $derived(findMissingRequired(schema, answers));
+	const surveyHasAnswers = $derived(
+		Object.entries(answers).some(
+			([k, v]) =>
+				!k.endsWith('__other') &&
+				v !== null &&
+				v !== undefined &&
+				v !== '' &&
+				!(Array.isArray(v) && v.length === 0)
+		)
+	);
+	const mustValidateSurvey = $derived(featureCount === 0 || surveyHasAnswers);
 	const isSummaryStep = $derived(currentStep >= schema.sections.length);
 	const currentSection = $derived(schema.sections[currentStep] ?? null);
 
@@ -423,7 +458,7 @@
 		if (!session.activeProjectId) return;
 		errorMessage = '';
 		successMessage = '';
-		if (missingRequired.length > 0) {
+		if (mustValidateSurvey && missingRequired.length > 0) {
 			errorMessage = `Faltan ${missingRequired.length} pregunta(s) obligatoria(s) por completar.`;
 			return;
 		}
@@ -437,7 +472,7 @@
 				await activeSyncPromise;
 			}
 			if (syncState !== 'synced' || serverRevision === null) {
-				if (formVersionId) {
+				if (formVersionId && (surveyHasAnswers || featureCount === 0)) {
 					const ok = await syncDraftToServer();
 					if (!ok || serverRevision === null) {
 						errorMessage = 'No se pudo sincronizar el borrador antes de finalizar.';
@@ -489,6 +524,7 @@
 			status = res.submission.status;
 			serverRevision = res.submission.revision;
 			answers = { ...(res.survey_response?.answers ?? {}) };
+			adminEditSnapshot = null;
 			adminEditOpen = false;
 			adminReason = '';
 			successMessage = 'Corrección administrativa guardada y registrada en auditoría.';
@@ -803,26 +839,26 @@
 			<section class="rounded-xl border border-border bg-surface p-4 sm:p-5">
 				<h2 class="text-sm font-semibold text-ink">Modalidad de participación</h2>
 				<div class="mt-2.5 flex flex-wrap gap-2">
-					<button
-						type="button"
-						onclick={() => setParticipationMode('anonymous')}
-						class="touch-target rounded-lg border px-3.5 text-xs font-semibold {participationMode === 'anonymous'
-							? 'border-brand bg-brand-soft text-brand'
-							: 'border-border bg-canvas text-ink-muted'}"
-					>
-						Anónima (recomendada)
-					</button>
-					{#if session.activeProject?.config?.allow_anonymous !== false || participationMode === 'voluntary'}
+					{#if session.activeProject?.config?.allow_anonymous !== false}
 						<button
 							type="button"
-							onclick={() => setParticipationMode('voluntary')}
-							class="touch-target rounded-lg border px-3.5 text-xs font-semibold {participationMode === 'voluntary'
+							onclick={() => setParticipationMode('anonymous')}
+							class="touch-target rounded-lg border px-3.5 text-xs font-semibold {participationMode === 'anonymous'
 								? 'border-brand bg-brand-soft text-brand'
 								: 'border-border bg-canvas text-ink-muted'}"
 						>
-							Con datos voluntarios
+							Anónima (recomendada)
 						</button>
 					{/if}
+					<button
+						type="button"
+						onclick={() => setParticipationMode('voluntary')}
+						class="touch-target rounded-lg border px-3.5 text-xs font-semibold {participationMode === 'voluntary'
+							? 'border-brand bg-brand-soft text-brand'
+							: 'border-border bg-canvas text-ink-muted'}"
+					>
+						Con datos voluntarios
+					</button>
 				</div>
 
 				{#if confirmAnonymousSwitch}
@@ -857,7 +893,10 @@
 								id="vol-nombre"
 								type="text"
 								bind:value={voluntaryData.nombre_o_alias}
-								oninput={scheduleSync}
+								oninput={() => {
+									voluntaryDirty = true;
+									scheduleSync();
+								}}
 								maxlength="200"
 								class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
 							/>
@@ -870,7 +909,10 @@
 								id="vol-contacto"
 								type="text"
 								bind:value={voluntaryData.contacto}
-								oninput={scheduleSync}
+								oninput={() => {
+									voluntaryDirty = true;
+									scheduleSync();
+								}}
 								maxlength="200"
 								class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
 							/>
@@ -883,7 +925,10 @@
 								id="vol-ref"
 								type="text"
 								bind:value={voluntaryData.referencia_barrial}
-								oninput={scheduleSync}
+								oninput={() => {
+									voluntaryDirty = true;
+									scheduleSync();
+								}}
 								maxlength="200"
 								class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
 							/>
@@ -1027,17 +1072,33 @@
 									{/if}
 								</div>
 							{:else if q.question_type === 'select'}
-								<select
-									disabled={isReadOnly(q)}
-									value={(answers[q.id] as string) ?? ''}
-									onchange={(e) => setAnswer(q.id, (e.currentTarget as HTMLSelectElement).value)}
-									class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
-								>
-									<option value="">Seleccionar…</option>
-									{#each q.options ?? [] as opt (opt.id)}
-										<option value={opt.id}>{opt.label}</option>
-									{/each}
-								</select>
+								<div class="space-y-1.5">
+									<select
+										disabled={isReadOnly(q)}
+										value={(answers[q.id] as string) ?? ''}
+										onchange={(e) => setAnswer(q.id, (e.currentTarget as HTMLSelectElement).value)}
+										class="touch-target w-full rounded-lg border border-border bg-canvas px-3 text-sm"
+									>
+										<option value="">Seleccionar…</option>
+										{#each q.options ?? [] as opt (opt.id)}
+											<option value={opt.id}>{opt.label}</option>
+										{/each}
+										{#if q.allow_other}
+											<option value="__other__">Otros</option>
+										{/if}
+									</select>
+									{#if q.allow_other && answers[q.id] === '__other__'}
+										<input
+											type="text"
+											disabled={isReadOnly(q)}
+											value={(answers[`${q.id}__other`] as string) ?? ''}
+											oninput={(e) =>
+												setAnswer(`${q.id}__other`, (e.currentTarget as HTMLInputElement).value)}
+											placeholder="Especificar…"
+											class="touch-target w-full rounded-lg border border-border bg-surface px-3 text-sm"
+										/>
+									{/if}
+								</div>
 							{:else if q.question_type === 'number'}
 								<input
 									type="number"
@@ -1140,7 +1201,10 @@
 					{#if status !== 'draft' && session.isAdmin && !adminEditOpen}
 						<button
 							type="button"
-							onclick={() => (adminEditOpen = true)}
+							onclick={() => {
+								adminEditSnapshot = structuredClone($state.snapshot(answers));
+								adminEditOpen = true;
+							}}
 							class="touch-target inline-flex items-center gap-1.5 rounded-lg border border-brand bg-brand-soft px-3 text-xs font-semibold text-brand"
 						>
 							<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1149,7 +1213,7 @@
 					{/if}
 				</div>
 
-				{#if status === 'draft' && missingRequired.length > 0}
+				{#if status === 'draft' && mustValidateSurvey && missingRequired.length > 0}
 					<div class="rounded-lg border border-danger-border bg-danger-soft p-3.5 text-xs text-danger">
 						<p class="font-semibold">Faltan preguntas obligatorias:</p>
 						<ul class="mt-1.5 list-disc space-y-1 pl-4">
@@ -1224,7 +1288,13 @@
 						<div class="flex gap-2">
 							<button
 								type="button"
-								onclick={() => (adminEditOpen = false)}
+								onclick={() => {
+									if (adminEditSnapshot) {
+										answers = adminEditSnapshot;
+										adminEditSnapshot = null;
+									}
+									adminEditOpen = false;
+								}}
 								class="touch-target rounded-lg border border-border bg-surface px-4 text-xs font-medium text-ink"
 							>
 								Cancelar
@@ -1381,7 +1451,7 @@
 			{:else if status === 'draft'}
 				<button
 					type="button"
-					disabled={busy || missingRequired.length > 0}
+					disabled={busy || (mustValidateSurvey && missingRequired.length > 0)}
 					onclick={handleFinalize}
 					class="touch-target inline-flex items-center gap-2 rounded-lg bg-brand px-5 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
 				>

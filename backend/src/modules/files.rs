@@ -7,8 +7,10 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use std::io::Cursor;
@@ -17,7 +19,9 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::AppError;
+use crate::modules::audit::record_audit;
 use crate::modules::auth::AuthUser;
+use crate::modules::forms::{FormSchema, QuestionType};
 use crate::modules::projects::ensure_project_access;
 
 pub const MAX_UPLOAD_BYTES: usize = 15 * 1024 * 1024;
@@ -108,12 +112,22 @@ pub fn process_image_bytes(raw: &[u8]) -> Result<ProcessedImage, AppError> {
         ));
     }
 
-    let decoded = image::load_from_memory_with_format(raw, format).map_err(|_| {
+    let mut decoder = ImageReader::with_format(Cursor::new(raw), format)
+        .into_decoder()
+        .map_err(|_| {
+            AppError::unprocessable(
+                "corrupt_image",
+                "No se pudo decodificar la imagen seleccionada.",
+            )
+        })?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut decoded = DynamicImage::from_decoder(decoder).map_err(|_| {
         AppError::unprocessable(
             "corrupt_image",
             "No se pudo decodificar la imagen seleccionada.",
         )
     })?;
+    decoded.apply_orientation(orientation);
 
     let resized = if decoded.width() > MAX_FULL_DIM || decoded.height() > MAX_FULL_DIM {
         decoded.resize(MAX_FULL_DIM, MAX_FULL_DIM, FilterType::Triangle)
@@ -276,6 +290,50 @@ pub async fn upload_feature_photo(
 
     let db_res: Result<DateTime<Utc>, AppError> = async {
         let mut tx = state.pool.begin().await?;
+        let locked_row: Option<(Uuid, String, i32)> = sqlx::query_as(
+            r#"
+            SELECT s.facilitator_id, s.status, mt.max_photos
+            FROM geo_features gf
+            JOIN submissions s ON s.id = gf.submission_id AND s.project_id = gf.project_id
+            JOIN marker_types mt ON mt.id = gf.marker_type_id AND mt.project_id = gf.project_id
+            WHERE gf.id = $1 AND gf.project_id = $2
+            FOR UPDATE OF gf, s
+            "#,
+        )
+        .bind(feature_id)
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some((locked_owner, locked_status, locked_max)) = locked_row else {
+            return Err(AppError::not_found("Punto geográfico no encontrado."));
+        };
+        if !user.is_admin() && locked_owner != user.id {
+            return Err(AppError::forbidden(
+                "Solo puedes adjuntar fotos a tus propios puntos.",
+            ));
+        }
+        if locked_status != "draft" && !user.is_admin() {
+            return Err(AppError::conflict(
+                "feature_locked",
+                "Este relevamiento ya fue finalizado.",
+            ));
+        }
+
+        let locked_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM feature_files WHERE feature_id = $1 AND project_id = $2",
+        )
+        .bind(feature_id)
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if locked_count >= i64::from(locked_max) {
+            return Err(AppError::unprocessable(
+                "max_photos_exceeded",
+                format!("Esta categoría admite hasta {locked_max} fotografía(s) por punto."),
+            ));
+        }
+
         let created_at: DateTime<Utc> = sqlx::query_scalar(
             r#"
             INSERT INTO files (id, project_id, uploaded_by, mime_type, size_bytes, width, height, storage_key, thumb_key, sha256)
@@ -304,9 +362,25 @@ pub async fn upload_feature_photo(
         .bind(feature_id)
         .bind(file_id)
         .bind(project_id)
-        .bind(current_count as i32)
+        .bind(locked_count as i32)
         .execute(&mut *tx)
         .await?;
+
+        if locked_status != "draft" {
+            record_audit(
+                &mut *tx,
+                Some(user.id),
+                "file.admin_uploaded",
+                "file",
+                Some(file_id),
+                json!({
+                    "project_id": project_id,
+                    "feature_id": feature_id,
+                    "submission_status": locked_status
+                }),
+            )
+            .await?;
+        }
 
         tx.commit().await?;
         Ok(created_at)
@@ -396,6 +470,37 @@ pub async fn upload_response_file(
     let q_id = question_id.ok_or_else(|| {
         AppError::bad_request("missing_question_id", "Debes indicar 'question_id'.")
     })?;
+    let schema_json: Option<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT fv.schema_json
+        FROM survey_responses sr
+        JOIN form_versions fv ON fv.id = sr.form_version_id
+        WHERE sr.submission_id = $1 AND sr.project_id = $2
+        "#,
+    )
+    .bind(submission_id)
+    .bind(project_id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let valid_file_question = schema_json
+        .and_then(|val| serde_json::from_value::<FormSchema>(val).ok())
+        .map(|schema| {
+            schema.sections.iter().any(|sec| {
+                sec.questions
+                    .iter()
+                    .any(|q| q.id == q_id && q.question_type == QuestionType::File)
+            })
+        })
+        .unwrap_or(false);
+
+    if !valid_file_question {
+        return Err(AppError::unprocessable(
+            "invalid_question_id",
+            "La pregunta indicada no admite adjuntos en este formulario.",
+        ));
+    }
+
     let raw = file_bytes
         .ok_or_else(|| AppError::bad_request("missing_file", "Debes adjuntar el campo 'file'."))?;
 
@@ -436,6 +541,46 @@ pub async fn upload_response_file(
 
     let db_res: Result<DateTime<Utc>, AppError> = async {
         let mut tx = state.pool.begin().await?;
+        let locked_sub: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT facilitator_id, status FROM submissions WHERE id = $1 AND project_id = $2 FOR UPDATE",
+        )
+        .bind(submission_id)
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some((locked_owner, locked_status)) = locked_sub else {
+            return Err(AppError::not_found(
+                "Guarda el borrador del relevamiento antes de subir adjuntos.",
+            ));
+        };
+        if !user.is_admin() && locked_owner != user.id {
+            return Err(AppError::forbidden(
+                "Solo puedes adjuntar archivos a tus propios relevamientos.",
+            ));
+        }
+        if locked_status != "draft" && !user.is_admin() {
+            return Err(AppError::conflict(
+                "submission_locked",
+                "Este relevamiento ya fue finalizado.",
+            ));
+        }
+
+        let locked_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM response_files WHERE submission_id = $1 AND project_id = $2 AND question_id = $3",
+        )
+        .bind(submission_id)
+        .bind(project_id)
+        .bind(&q_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if locked_count >= MAX_RESPONSE_FILES_PER_QUESTION {
+            return Err(AppError::unprocessable(
+                "max_files_exceeded",
+                "Máximo de 5 archivos por pregunta alcanzado.",
+            ));
+        }
+
         let created_at: DateTime<Utc> = sqlx::query_scalar(
             r#"
             INSERT INTO files (id, project_id, uploaded_by, mime_type, size_bytes, width, height, storage_key, thumb_key, sha256)
@@ -467,6 +612,23 @@ pub async fn upload_response_file(
         .bind(&q_id)
         .execute(&mut *tx)
         .await?;
+
+        if locked_status != "draft" {
+            record_audit(
+                &mut *tx,
+                Some(user.id),
+                "file.admin_uploaded",
+                "file",
+                Some(file_id),
+                json!({
+                    "project_id": project_id,
+                    "submission_id": submission_id,
+                    "question_id": q_id,
+                    "submission_status": locked_status
+                }),
+            )
+            .await?;
+        }
 
         tx.commit().await?;
         Ok(created_at)
@@ -580,7 +742,10 @@ pub async fn get_file(
 }
 
 fn map_multipart_err(stage: &str, err: &axum::extract::multipart::MultipartError) -> AppError {
-    tracing::warn!("multipart error at {stage}: status={} msg={err}", err.status());
+    tracing::warn!(
+        "multipart error at {stage}: status={} msg={err}",
+        err.status()
+    );
     if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
         return AppError::unprocessable(
             "file_too_large",
@@ -597,58 +762,71 @@ pub async fn delete_file(
 ) -> Result<Json<serde_json::Value>, AppError> {
     ensure_project_access(&state.pool, &user, project_id).await?;
 
+    let mut tx = state.pool.begin().await?;
     let row: Option<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT uploaded_by, storage_key, thumb_key FROM files WHERE id = $1 AND project_id = $2",
+        "SELECT uploaded_by, storage_key, thumb_key FROM files WHERE id = $1 AND project_id = $2 FOR UPDATE",
     )
     .bind(file_id)
     .bind(project_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await?;
 
     let Some((uploaded_by, storage_key, thumb_key)) = row else {
         return Err(AppError::not_found("Archivo no encontrado."));
     };
 
-    if !user.is_admin() {
-        if uploaded_by != user.id {
-            return Err(AppError::forbidden(
-                "Solo puedes eliminar archivos subidos por ti.",
-            ));
-        }
-        let has_locked_parent: bool = sqlx::query_scalar(
-            r#"
-            SELECT
-                EXISTS(
-                    SELECT 1 FROM feature_files ff
-                    JOIN geo_features gf ON gf.id = ff.feature_id
-                    JOIN submissions s ON s.id = gf.submission_id
-                    WHERE ff.file_id = $1 AND s.status <> 'draft'
-                )
-                OR EXISTS(
-                    SELECT 1 FROM response_files rf
-                    JOIN submissions s ON s.id = rf.submission_id
-                    WHERE rf.file_id = $1 AND s.status <> 'draft'
-                )
-            "#,
-        )
-        .bind(file_id)
-        .fetch_one(&state.pool)
-        .await?;
+    if !user.is_admin() && uploaded_by != user.id {
+        return Err(AppError::forbidden(
+            "Solo puedes eliminar archivos subidos por ti.",
+        ));
+    }
 
-        if has_locked_parent {
-            return Err(AppError::conflict(
-                "submission_locked",
-                "No se pueden borrar fotos de un relevamiento finalizado.",
-            ));
-        }
+    let has_locked_parent: bool = sqlx::query_scalar(
+        r#"
+        SELECT
+            EXISTS(
+                SELECT 1 FROM feature_files ff
+                JOIN geo_features gf ON gf.id = ff.feature_id
+                JOIN submissions s ON s.id = gf.submission_id
+                WHERE ff.file_id = $1 AND s.status <> 'draft'
+            )
+            OR EXISTS(
+                SELECT 1 FROM response_files rf
+                JOIN submissions s ON s.id = rf.submission_id
+                WHERE rf.file_id = $1 AND s.status <> 'draft'
+            )
+        "#,
+    )
+    .bind(file_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if has_locked_parent && !user.is_admin() {
+        return Err(AppError::conflict(
+            "submission_locked",
+            "No se pueden borrar fotos de un relevamiento finalizado.",
+        ));
     }
 
     sqlx::query("DELETE FROM files WHERE id = $1 AND project_id = $2")
         .bind(file_id)
         .bind(project_id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
 
+    if has_locked_parent {
+        record_audit(
+            &mut *tx,
+            Some(user.id),
+            "file.admin_deleted",
+            "file",
+            Some(file_id),
+            json!({ "project_id": project_id }),
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
     remove_stored_files(&state.config.upload_dir, &[(storage_key, thumb_key)]).await;
     Ok(Json(serde_json::json!({ "ok": true, "id": file_id })))
 }

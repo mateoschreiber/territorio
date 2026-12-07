@@ -4,6 +4,18 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if (Test-Path ".env") {
+    foreach ($line in Get-Content ".env") {
+        if ($line -match '^\s*([^#=]+?)\s*=\s*(.*)\s*$') {
+            $k = $matches[1].Trim()
+            $v = $matches[2].Trim().Trim('"').Trim("'")
+            if (-not [Environment]::GetEnvironmentVariable($k)) {
+                [Environment]::SetEnvironmentVariable($k, $v, "Process")
+            }
+        }
+    }
+}
+
 $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss")
 $targetDir = Join-Path $BackupRoot "territorio-$stamp"
 New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
